@@ -1,0 +1,4 @@
+ShaderVs    CUSTOM  "build/shader_vs.cso"
+ShaderPs    CUSTOM  "build/shader_ps.cso"
+Atlas       CUSTOM  "atlas.bmp"
+MAINICON    ICON    "icon.ico"
