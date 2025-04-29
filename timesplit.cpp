@@ -1,39 +1,84 @@
+#include <stdint.h>
+
 #define ARR_LEN(arr) (sizeof(arr) / sizeof(arr[0]))
 
-// TODO(poe): naming here is weird
-#define MAX_DIGITS 3
-#define SRC_SIZE 16
-#define DST_SIZE 48
-#define DST_SPACING DST_SIZE * 0.6
+#define DIGIT_MAX_COUNT 3
+#define DIGIT_SOURCE_HEIGHT 16
+#define DIGIT_SOURCE_WIDTH 12
+#define DIGIT_DISPLAY_SCALE 3
+#define DIGIT_DISPLAY_WIDTH DIGIT_SOURCE_WIDTH * DIGIT_DISPLAY_SCALE
+#define DIGIT_DISPLAY_HEIGHT DIGIT_SOURCE_HEIGHT * DIGIT_DISPLAY_SCALE
 #define COLOR_HOVERED Color{1, 1, 1, 1}
 #define COLOR_DEFAULT Color{0.5, 0.5, 0.5, 1}
 
-enum Direction 
-{ 
-    DIRECTION_POSITIVE, 
-    DIRECTION_NEGATIVE,
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+
+typedef float f32;
+typedef double f64;
+
+enum TimerState
+{
+    TIMER_STATE_PAUSED,
+    TIMER_STATE_INCREASING,
+    TIMER_STATE_DECREASING,
 };
 
-struct TimeString
+// TODO(poe): this doesnt rlly have a purpose
+struct Color
 {
-    char data[MAX_DIGITS];
-    int length;
-    Rect rect;
+    f32 r, g, b, a;
+};
+
+struct Rect
+{
+    s32 width, height, x, y;
+};
+
+struct RenderPacket
+{
+    Color color;
+    Rect src;
+    Rect dest;
 };
 
 struct Particle
 {
-    Vector2 position;
+    float x, y;
     f32 size; 
     f32 speed;
     Color color;
 };
 
+// TODO(poe): naming here is confusing, clarify this is persistent? 
 struct State
 {
-    Direction direction;
+    TimerState timerState;
     f32 elapsed;
 };
+
+struct MouseState
+{
+    u32 x, y;
+    bool isHeld;
+};
+
+extern MouseState
+PlatformMouseState();
+
+extern u32 
+PlatformWidth();
+
+extern u32 
+PlatformHeight();
+
+extern void
+PlatformRenderSubmit(RenderPacket packet);
 
 static f32 
 Lerp(f32 a, f32 b, f32 t);
@@ -42,21 +87,15 @@ static f32
 Abs(f32 value);
 
 static u32
-ToString(u32 value, char *buffer);
-
-// TODO(poe): naming for this has become weird, does a lot too
-static TimeString
-GetElapsedMinutes();
+GetDigits(u32 value, char *buffer);
 
 static float
 RandomRange(float min, float max);
 
-static bool
-IsRectHovered(Rect rect);
-
 static State *sState;
 static Particle sParticles[20];
 static u32 sRandomSeed;
+static MouseState sPrevMouseState;
 
 void 
 Start(State *state)
@@ -66,8 +105,8 @@ Start(State *state)
 
     for (int i = 0; i < ARR_LEN(sParticles); i++)
     {
-        sParticles[i].position.x = RandomRange(0, PlatformWidth());
-        sParticles[i].position.y = RandomRange(0, PlatformHeight());
+        sParticles[i].x = RandomRange(0, (f32)PlatformWidth());
+        sParticles[i].y = RandomRange(0, (f32)PlatformHeight());
 
         // NOTE(poe): size, speed, and color are related and proportional:
         // this is to give an illusion of depth. Should become exponentially
@@ -81,99 +120,156 @@ Start(State *state)
     }
 }
 
-// TODO(poe): allow this to be handled in update w/ polling?
-void
-OnMouseClick()
-{
-    TimeString time = GetElapsedMinutes();
-
-    if (IsRectHovered(time.rect))
-    {
-        switch (sState->direction)
-        {
-            case DIRECTION_POSITIVE: 
-                sState->direction = DIRECTION_NEGATIVE;
-                break;
-            case DIRECTION_NEGATIVE:
-                sState->direction = DIRECTION_POSITIVE;
-                break;
-        }
-    }
-}
-
 void 
 Update(float deltaTime)
 {
     float elapsed = sState->elapsed;
-    Direction direction = sState->direction;
+    TimerState timerState = sState->timerState;
 
-    // Update elapsed
-    switch (direction)
+    switch (timerState)
     {
-        case DIRECTION_POSITIVE: elapsed += deltaTime; break;
-        case DIRECTION_NEGATIVE: elapsed -= deltaTime; break;
+        case TIMER_STATE_INCREASING: 
+            {
+                elapsed += deltaTime; 
+                break;
+            }
+        case TIMER_STATE_DECREASING: 
+            {
+                elapsed -= deltaTime; 
+
+                if (elapsed <= 0)
+                {
+                    timerState = TIMER_STATE_INCREASING;
+                    elapsed = 0;
+                }
+                break;
+            }
     }
 
-    bool isRising = false;
-    isRising |= direction == DIRECTION_POSITIVE && elapsed > 0;
-    isRising |= direction == DIRECTION_NEGATIVE && elapsed < 0;
-
-    // Update particles
     for (int i = 0; i < ARR_LEN(sParticles); i++) 
     {
-        if (isRising && sParticles[i].position.y > PlatformHeight())
+        bool isHiddenAbove = sParticles[i].y > PlatformHeight();
+        bool isHiddenBelow = sParticles[i].y < -sParticles[i].size;
+        bool isHidden = isHiddenAbove || isHiddenBelow;
+
+        if (isHidden)
         {
-            sParticles[i].position.y = -sParticles[i].size;
-            sParticles[i].position.x = RandomRange(0, PlatformWidth());
-        }
-        else if (!isRising && sParticles[i].position.y < -sParticles[i].size)
-        {
-            sParticles[i].position.y = PlatformHeight();
-            sParticles[i].position.x = RandomRange(0, PlatformWidth());
+            if (isHiddenAbove)
+            {
+                sParticles[i].y = -sParticles[i].size;
+            }
+            else if (isHiddenBelow)
+            {
+                sParticles[i].y = (f32)PlatformHeight();
+            }
+
+            sParticles[i].x = RandomRange(0, (f32)PlatformWidth());
         }
 
-        float multiplier = isRising ? 1 : -1;
-        float speed = sParticles[i].speed * multiplier;
-        sParticles[i].position.y += deltaTime * speed;
+        switch (timerState)
+        {
+            case TIMER_STATE_INCREASING:
+                {
+                    sParticles[i].y += sParticles[i].speed * deltaTime;
+                    break;
+                }
+            case TIMER_STATE_DECREASING:
+                {
+                    sParticles[i].y -= sParticles[i].speed * deltaTime;
+                    break;
+                }
+        }
 
-        RenderPacket packet;
-        packet.color = sParticles[i].color;
-        packet.src.width = 1;
-        packet.src.height = 1;
-        packet.src.x = 5;
-        packet.src.y = 5;
-        packet.dest.width = sParticles[i].size;
-        packet.dest.height = sParticles[i].size;
-        packet.dest.x = sParticles[i].position.x;
-        packet.dest.y = sParticles[i].position.y;
-        PlatformRenderSubmit(packet);
+        RenderPacket particle;
+        particle.color = sParticles[i].color;
+        particle.dest.width = (s32)sParticles[i].size;
+        particle.dest.height = (s32)sParticles[i].size;
+        particle.dest.x = (s32)sParticles[i].x;
+        particle.dest.y = (s32)sParticles[i].y;
+
+        // NOTE(poe): Sample a single white pixel for each particle.
+        // See the atlas.bmp for reference
+        particle.src.width = 1;
+        particle.src.height = 1;
+        particle.src.x = 3;
+        particle.src.y = 3;
+
+        PlatformRenderSubmit(particle);
     }
 
-    // Update time text
-    TimeString time = GetElapsedMinutes();
-    Color color = IsRectHovered(time.rect) ? COLOR_HOVERED : COLOR_DEFAULT;
+    u32 minutes = 0;
+    u32 seconds = (u32)sState->elapsed;
 
-    for (int i = 0; i < time.length; i++)
+    while (seconds >= 60)
     {
-        u32 index = (u32)time.data[i] - (int)'0';
-        u32 offset = i * DST_SPACING;
+        seconds -= 60;
+        minutes++;
+    }
 
-        RenderPacket packet;
-        packet.color = color;
-        packet.src.width = SRC_SIZE;
-        packet.src.height = SRC_SIZE;
-        packet.src.x = index * SRC_SIZE;
-        packet.src.y = SRC_SIZE;
-        packet.dest.width = DST_SIZE;
-        packet.dest.height = DST_SIZE;
-        packet.dest.x = time.rect.x + offset;
-        packet.dest.y = time.rect.y;
-        PlatformRenderSubmit(packet);
+    u32 centerY = (u32)(PlatformHeight() * 0.5f);
+    u32 centerX = (u32)(PlatformWidth() * 0.5f);
+
+    char digits[DIGIT_MAX_COUNT];
+    u32 digitCount = GetDigits(minutes, digits);
+    u32 totalDisplayWidth = DIGIT_DISPLAY_WIDTH * digitCount;
+    u32 digitStartX = centerX - (u32)(totalDisplayWidth * 0.5f);
+    u32 digitStartY = centerY - (u32)(DIGIT_DISPLAY_HEIGHT * 0.5f);
+
+    MouseState mouseState = PlatformMouseState();
+    bool isMouseJustPressed = mouseState.isHeld && !sPrevMouseState.isHeld;
+    sPrevMouseState = mouseState;
+
+    bool isHoveredX = 
+        mouseState.x > digitStartX && 
+        mouseState.x < digitStartX + totalDisplayWidth;
+
+    bool isHoveredY = 
+        mouseState.y > digitStartY &&
+        mouseState.y < digitStartY + DIGIT_DISPLAY_HEIGHT;
+
+    bool isHovered = isHoveredX && isHoveredY;
+    Color digitColor = isHovered ? COLOR_HOVERED : COLOR_DEFAULT;
+
+    if (isHovered && isMouseJustPressed)
+    {
+        switch (timerState)
+        {
+            case TIMER_STATE_INCREASING: 
+                {
+                    timerState = TIMER_STATE_DECREASING;
+                    break;
+                }
+            case TIMER_STATE_DECREASING:
+                {
+                    timerState = TIMER_STATE_INCREASING;
+                    break;
+                }
+            case TIMER_STATE_PAUSED:
+                {
+                    timerState = TIMER_STATE_DECREASING;
+                    break;
+                }
+        }
+    }
+
+    for (u32 i = 0; i < digitCount; i++)
+    {
+        RenderPacket digit;
+        digit.color = digitColor;
+        digit.dest.width = DIGIT_DISPLAY_WIDTH;
+        digit.dest.height = DIGIT_DISPLAY_HEIGHT;
+        digit.dest.x = digitStartX + (i * DIGIT_DISPLAY_WIDTH);
+        digit.dest.y = digitStartY;
+        digit.src.width = DIGIT_SOURCE_WIDTH;
+        digit.src.height = DIGIT_SOURCE_HEIGHT;
+        digit.src.x = DIGIT_SOURCE_WIDTH * digits[i];
+        digit.src.y = 0;
+        PlatformRenderSubmit(digit);
     }
 
     // Write-back updated state
     sState->elapsed = elapsed;
-    sState->direction = direction;
+    sState->timerState = timerState;
 }
 
 static f32
@@ -186,42 +282,8 @@ RandomRange(f32 min, f32 max)
     x ^= x << 5;
     sRandomSeed = x;
 
-    f32 t = (f32)x / (f32)U32_MAX;
+    f32 t = (f32)x / (f32)0xFF'FF'FF'FF;
     return Lerp(min, max, t);
-}
-
-static bool
-IsRectHovered(Rect rect)
-{
-    Vector2 mousePos = PlatformMousePosition();
-    bool isHoveredX = mousePos.x > rect.x && mousePos.x < rect.x + rect.width;
-    bool isHoveredY = mousePos.y > rect.y && mousePos.y < rect.y + rect.height;
-    bool isHovered = isHoveredX && isHoveredY;
-    return isHovered;
-}
-
-static TimeString
-GetElapsedMinutes()
-{
-    u32 minutes = 0;
-    u32 seconds = Abs(sState->elapsed);
-
-    while (seconds >= 60)
-    {
-        seconds -= 60;
-        minutes++;
-    }
-
-    u32 centerY = (u32)(PlatformHeight() * 0.5);
-    u32 centerX = (u32)(PlatformWidth() * 0.5);
-
-    TimeString result;
-    result.length = ToString(minutes, result.data);
-    result.rect.width = DST_SPACING * result.length * 1.25;
-    result.rect.height = DST_SIZE;
-    result.rect.x = centerX - result.rect.width * 0.5f;
-    result.rect.y = centerY - result.rect.height * 0.5f;
-    return result;
 }
 
 static f32
@@ -238,12 +300,12 @@ Lerp(f32 a, f32 b, f32 t)
 }
 
 static u32
-ToString(u32 value, char *buffer)
+GetDigits(u32 value, char *buffer)
 {
     // Split the value into digits
     u32 carry = value;
 
-    for (u8 i = 0; i < MAX_DIGITS; i++)
+    for (u8 i = 0; i < DIGIT_MAX_COUNT; i++)
     {
         u32 digit = carry;
         carry = 0;
@@ -258,7 +320,7 @@ ToString(u32 value, char *buffer)
     }
 
     // Calc total number of digits
-    s8 length = MAX_DIGITS;
+    s8 length = DIGIT_MAX_COUNT;
 
     while (*(buffer + length - 1) == 0 && length > 1)
     {
@@ -271,12 +333,6 @@ ToString(u32 value, char *buffer)
         char temp = buffer[i];
         buffer[i] = buffer[length - i - 1];
         buffer[length - i - 1] = temp;
-    }
-
-    // Convert to ascii
-    for (s8 i = 0; i < length; i++)
-    {
-        buffer[i] = '0' + buffer[i];
     }
 
     return length;

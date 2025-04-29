@@ -1,4 +1,3 @@
-#include "timesplit.h"
 #include "timesplit.cpp"
 
 #define WIN32_LEAN_AND_MEAN 
@@ -18,15 +17,16 @@
 #define CONFIG_FILE_NAME "config.bin"
 #define MAX_VERTICES 30
 
-struct Texture
-{
-    ID3D11ShaderResourceView *srv;
-};
-
 struct Resource
 {
     void *data;
     int length;
+};
+
+// TODO(poe): this isnt useful, remove
+struct Vector2
+{
+    f32 x, y;
 };
 
 struct Vertex
@@ -36,6 +36,7 @@ struct Vertex
     Color color;
 };
 
+// TODO(poe): typo?
 struct PersistantConfig
 {
     int windowX;
@@ -68,15 +69,12 @@ static HWND sHwnd;
 static RenderPacket *sRenderQueue;
 static u32 sRenderQueueCount;
 static u32 sRenderQueueCapacity;
-static Vertex *sStagingVertexBuffer; // TODO(poe): is this really needed?
 static u32 sVertexBufferCapacity;
 static PersistantConfig sConfig;
 static Vector2 sAtlasSize;
 static bool sIsDragging;
 static POINT sDragOrigin;
 static POINT sWindowOrigin;
-static int sClientWidth;
-static int sClientHeight;
 
 static ID3D11Device *sDevice;
 static ID3D11DeviceContext *sContext;
@@ -105,6 +103,8 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         // Reasonable window defaults
         sConfig.windowX = CW_USEDEFAULT;
         sConfig.windowY = CW_USEDEFAULT;
+        sConfig.state.elapsed = 0;
+        sConfig.state.timerState = TIMER_STATE_INCREASING;
 
         HANDLE file = CreateFile(
                 CONFIG_FILE_NAME, 
@@ -150,11 +150,6 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
                 NULL);                   // param
 
         SetLayeredWindowAttributes(sHwnd, 0, (int)(255 * 0.9f), LWA_ALPHA);
-
-        RECT rect;
-        GetClientRect(sHwnd, &rect);
-        sClientWidth = rect.right - rect.left;
-        sClientHeight = rect.bottom - rect.top;
     }
 
     // Setup Dx11 state
@@ -186,8 +181,8 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         backbufferTex->Release();
 
         D3D11_VIEWPORT viewport;
-        viewport.Width = sClientWidth;
-        viewport.Height = sClientHeight;
+        viewport.Width = WINDOW_WIDTH;
+        viewport.Height = WINDOW_HEIGHT;
         viewport.MaxDepth = 1;
         viewport.MinDepth = 0;
         sContext->RSSetViewports(1, &viewport);
@@ -200,8 +195,6 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         Resource psRes = Win32LoadResource("ShaderPs", "CUSTOM");
         Resource bmpRes = Win32LoadResource("Atlas", "CUSTOM");
 
-        // TODO(poe): could cut a lot of filesize down by compressing the atlas: would be really simple,
-        // RLE would do well
         // NOTE(poe): Quick and dirty BMP loading 
         // https://en.wikipedia.org/wiki/BMP_file_format#DIBs_in_memory
         char *atlasBmpData = (char *)bmpRes.data;
@@ -265,7 +258,6 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
         vbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         sDevice->CreateBuffer(&vbd, NULL, &sVertexBuffer);
-        sStagingVertexBuffer = (Vertex *)Win32Alloc(vertexBufferBytes);
         UINT stride = sizeof(Vertex);
         UINT offset = 0;
         sContext->IASetVertexBuffers(0, 1, &sVertexBuffer, &stride, &offset);
@@ -335,57 +327,44 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         // Render
         f32 clearColor[] = {0, 0, 0, 1};
         sContext->ClearRenderTargetView(sBackbufferRtv, clearColor);
+        D3D11_MAPPED_SUBRESOURCE resource;
+        sContext->Map(sVertexBuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &resource);
+        Vertex *vertices = (Vertex *)resource.pData;
 
-        for (int i = 0; i < sRenderQueueCount; i++)
+        for (u32 i = 0; i < sRenderQueueCount; i++)
         {
             Vector2 min, max;
             RenderPacket packet = sRenderQueue[i];
-            int vi = i * 6;
+            u32 vi = i * 6;
 
-            for (int j = 0; j < 6; j++)
+            for (u8 j = 0; j < 6; j++)
             {
-                sStagingVertexBuffer[vi + j].color = packet.color;
+                vertices[vi + j].color = packet.color;
             }
 
-            min = {
-                (float)packet.src.x / sAtlasSize.x, 
-                (float)packet.src.y / sAtlasSize.y,
-            };
+            min.x = (f32)packet.src.x / sAtlasSize.x;
+            min.y = (f32)packet.src.y / sAtlasSize.y;
+            max.x = min.x + (f32)packet.src.width / sAtlasSize.x;
+            max.y = min.y + (f32)packet.src.height / sAtlasSize.y;
+            vertices[vi + 0].uv = {min.x, min.y};
+            vertices[vi + 1].uv = {min.x, max.y};
+            vertices[vi + 2].uv = {max.x, max.y};
+            vertices[vi + 3].uv = {max.x, max.y};
+            vertices[vi + 4].uv = {max.x, min.y};
+            vertices[vi + 5].uv = {min.x, min.y};
 
-            max = {
-                min.x + (float)packet.src.width / sAtlasSize.x, 
-                min.y + (float)packet.src.height / sAtlasSize.y,
-            };
-
-            sStagingVertexBuffer[vi + 0].uv = {min.x, min.y};
-            sStagingVertexBuffer[vi + 1].uv = {min.x, max.y};
-            sStagingVertexBuffer[vi + 2].uv = {max.x, max.y};
-            sStagingVertexBuffer[vi + 3].uv = {max.x, max.y};
-            sStagingVertexBuffer[vi + 4].uv = {max.x, min.y};
-            sStagingVertexBuffer[vi + 5].uv = {min.x, min.y};
-
-            min = {
-                (float)packet.dest.x / sClientWidth * 2 - 1, 
-                (float)packet.dest.y / sClientHeight * 2 - 1,
-            };
-
-            max = {
-                min.x + (float)packet.dest.width / sClientWidth * 2, 
-                min.y + (float)packet.dest.height / sClientHeight * 2,
-            };
-
-            sStagingVertexBuffer[vi + 0].pos = {min.x, min.y};
-            sStagingVertexBuffer[vi + 1].pos = {min.x, max.y};
-            sStagingVertexBuffer[vi + 2].pos = {max.x, max.y};
-            sStagingVertexBuffer[vi + 3].pos = {max.x, max.y};
-            sStagingVertexBuffer[vi + 4].pos = {max.x, min.y};
-            sStagingVertexBuffer[vi + 5].pos = {min.x, min.y};
+            min.x = (f32)packet.dest.x / WINDOW_WIDTH * 2 - 1;
+            min.y = (f32)packet.dest.y / WINDOW_HEIGHT * 2 - 1;
+            max.x = min.x + (f32)packet.dest.width / WINDOW_WIDTH * 2;
+            max.y = min.y + (f32)packet.dest.height / WINDOW_HEIGHT * 2;
+            vertices[vi + 0].pos = {min.x, min.y};
+            vertices[vi + 1].pos = {min.x, max.y};
+            vertices[vi + 2].pos = {max.x, max.y};
+            vertices[vi + 3].pos = {max.x, max.y};
+            vertices[vi + 4].pos = {max.x, min.y};
+            vertices[vi + 5].pos = {min.x, min.y};
         }
 
-        D3D11_MAPPED_SUBRESOURCE resource;
-        sContext->Map(sVertexBuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &resource);
-        int vertexBufferSize = sizeof(Vertex) * sRenderQueueCount * 6;
-        memcpy(resource.pData, sStagingVertexBuffer, vertexBufferSize);
         sContext->Unmap(sVertexBuffer, 0);
         sContext->OMSetRenderTargets(1, &sBackbufferRtv, NULL);
         sContext->Draw(sRenderQueueCount * 6, 0);
@@ -410,25 +389,30 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
     }
 }
 
-Vector2
-PlatformMousePosition()
+MouseState
+PlatformMouseState()
 {
     POINT mousePosition;
     GetCursorPos(&mousePosition);
     ScreenToClient(sHwnd, &mousePosition);
-    return {(float)mousePosition.x, (float)mousePosition.y};
+
+    MouseState state;
+    state.x = mousePosition.x;
+    state.y = mousePosition.y;
+    state.isHeld = GetKeyState(VK_LBUTTON) < 0;
+    return state;
 }
 
 u32 
 PlatformWidth()
 {
-    return sClientWidth;
+    return WINDOW_WIDTH;
 }
 
 u32 
 PlatformHeight()
 {
-    return sClientHeight;
+    return WINDOW_HEIGHT;
 }
 
 void
@@ -468,6 +452,8 @@ WndProc(HWND window, u32 message, WPARAM wParam, LPARAM lParam)
 {
     switch (message) 
     {
+        // TODO(poe): context menu with state controls, quit
+        
         case WM_DESTROY: 
         {
             PostQuitMessage(0);
@@ -476,15 +462,16 @@ WndProc(HWND window, u32 message, WPARAM wParam, LPARAM lParam)
         case WM_LBUTTONDOWN:
         {
             sIsDragging = true;
+            SetCapture(window);
+
             RECT rect;
             GetWindowRect(window, &rect);
             sWindowOrigin.x = rect.left;
             sWindowOrigin.y = rect.top;
-            SetCapture(window);
+
             sDragOrigin.x = GET_X_LPARAM(lParam);
             sDragOrigin.y = GET_Y_LPARAM(lParam);
             ClientToScreen(window, &sDragOrigin);
-            OnMouseClick();
             break;
         }
         case WM_LBUTTONUP:
@@ -518,18 +505,9 @@ WndProc(HWND window, u32 message, WPARAM wParam, LPARAM lParam)
         }
         case WM_KEYDOWN:
         {
-            bool justPressed = (lParam & (1 << 30)) == 0;
-
-            if (justPressed && wParam == VK_ESCAPE)
+            if (wParam == VK_ESCAPE)
             {
                 PostQuitMessage(0);
-            }
-
-            if (justPressed && wParam == VK_BACK)
-            {
-                // TODO(poe): context menu with start, pause, reset controls would be cool
-                sConfig.state.elapsed = 0;
-                sConfig.state.direction = DIRECTION_POSITIVE;
             }
 
             break;

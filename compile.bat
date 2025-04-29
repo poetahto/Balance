@@ -9,7 +9,7 @@ rc /nologo /fo build\timesplit.res timesplit.rc
 echo Compiling code
 
 REM vvv RELEASE COMPILE vvv
-cl timesplit_win32.cpp build\timesplit.res /nologo /O2 /GS- /Fe:build\balance.exe /Fo:build\ /Fd:build\ /link /fixed /incremental:no /opt:icf /opt:ref /subsystem:windows libvcruntime.lib
+cl timesplit_win32.cpp build\timesplit.res /nologo /WX /W3 /O2 /GS- /Fe:build\balance.exe /Fo:build\ /Fd:build\ /link /fixed /incremental:no /opt:icf /opt:ref /subsystem:windows libvcruntime.lib
 
 REM vvv DEBUG COMPILE vvv
 REM cl timesplit_win32.cpp build\timesplit.res /nologo /Od /Zi /GS- /Fe:build\balance.exe /Fo:build\ /Fd:build\ /link /fixed /incremental:no /opt:icf /opt:ref /subsystem:windows libvcruntime.lib
