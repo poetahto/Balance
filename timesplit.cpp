@@ -1,17 +1,12 @@
-// TODO(poe): identify dependencies here, can remove?
-#include <math.h>
-#include <stdlib.h>
-#include <string.h>
-
 #define ARR_LEN(arr) (sizeof(arr) / sizeof(arr[0]))
 
 // TODO(poe): naming here is weird
-static const int SRC_SIZE = 16;
-static const int DST_SIZE = 48;
-static const int DST_SPACING = DST_SIZE * 0.6;
-
-static const Color COLOR_HOVERED = Color{1, 1, 1, 1};
-static const Color COLOR_DEFAULT = Color{0.5, 0.5, 0.5, 1};
+#define MAX_DIGITS 3
+#define SRC_SIZE 16
+#define DST_SIZE 48
+#define DST_SPACING DST_SIZE * 0.6
+#define COLOR_HOVERED Color{1, 1, 1, 1}
+#define COLOR_DEFAULT Color{0.5, 0.5, 0.5, 1}
 
 enum Direction 
 { 
@@ -21,7 +16,7 @@ enum Direction
 
 struct TimeString
 {
-    char data[sizeof(int) * 8 + 1];
+    char data[MAX_DIGITS];
     int length;
     Rect rect;
 };
@@ -40,9 +35,14 @@ struct State
     f32 elapsed;
 };
 
-template<typename T> 
-static T
-Lerp(T a, T b, float t);
+static f32 
+Lerp(f32 a, f32 b, f32 t);
+
+static f32
+Abs(f32 value);
+
+static u32
+ToString(u32 value, char *buffer);
 
 // TODO(poe): naming for this has become weird, does a lot too
 static TimeString
@@ -56,11 +56,13 @@ IsRectHovered(Rect rect);
 
 static State *sState;
 static Particle sParticles[20];
+static u32 sRandomSeed;
 
 void 
 Start(State *state)
 {
     sState = state;
+    sRandomSeed = 73823; // anything besides 0 works
 
     for (int i = 0; i < ARR_LEN(sParticles); i++)
     {
@@ -138,8 +140,8 @@ Update(float deltaTime)
         packet.color = sParticles[i].color;
         packet.src.width = 1;
         packet.src.height = 1;
-        packet.src.x = 0;
-        packet.src.y = 0;
+        packet.src.x = 5;
+        packet.src.y = 5;
         packet.dest.width = sParticles[i].size;
         packet.dest.height = sParticles[i].size;
         packet.dest.x = sParticles[i].position.x;
@@ -150,23 +152,18 @@ Update(float deltaTime)
     // Update time text
     TimeString time = GetElapsedMinutes();
     Color color = IsRectHovered(time.rect) ? COLOR_HOVERED : COLOR_DEFAULT;
-    char *head = time.data;
 
-    while (*head != '\0')
+    for (int i = 0; i < time.length; i++)
     {
-        u32 index = (u32)*head - (int)'0';
-        ptrdiff_t diff = (uintptr_t)head - (uintptr_t)time.data;
-        u32 offset = diff * DST_SPACING;
-        head++;
+        u32 index = (u32)time.data[i] - (int)'0';
+        u32 offset = i * DST_SPACING;
 
         RenderPacket packet;
         packet.color = color;
-
         packet.src.width = SRC_SIZE;
         packet.src.height = SRC_SIZE;
         packet.src.x = index * SRC_SIZE;
         packet.src.y = SRC_SIZE;
-
         packet.dest.width = DST_SIZE;
         packet.dest.height = DST_SIZE;
         packet.dest.x = time.rect.x + offset;
@@ -179,10 +176,17 @@ Update(float deltaTime)
     sState->direction = direction;
 }
 
-static float
-RandomRange(float min, float max)
+static f32
+RandomRange(f32 min, f32 max)
 {
-    float t = (float)rand() / (float)RAND_MAX;
+    // xorshift-32: https://en.wikipedia.org/wiki/Xorshift
+    u32 x = sRandomSeed;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    sRandomSeed = x;
+
+    f32 t = (f32)x / (f32)U32_MAX;
     return Lerp(min, max, t);
 }
 
@@ -200,7 +204,7 @@ static TimeString
 GetElapsedMinutes()
 {
     u32 minutes = 0;
-    u32 seconds = (u32)fabs(sState->elapsed);
+    u32 seconds = Abs(sState->elapsed);
 
     while (seconds >= 60)
     {
@@ -212,8 +216,7 @@ GetElapsedMinutes()
     u32 centerX = (u32)(PlatformWidth() * 0.5);
 
     TimeString result;
-    itoa(minutes, result.data, 10);
-    result.length = strnlen(result.data, sizeof(result.data));
+    result.length = ToString(minutes, result.data);
     result.rect.width = DST_SPACING * result.length * 1.25;
     result.rect.height = DST_SIZE;
     result.rect.x = centerX - result.rect.width * 0.5f;
@@ -221,9 +224,60 @@ GetElapsedMinutes()
     return result;
 }
 
-template<typename T> 
-static T
-Lerp(T a, T b, float t)
+static f32
+Abs(f32 value)
+{
+    if (value >= 0) return value;
+    else return -value;
+}
+
+static f32 
+Lerp(f32 a, f32 b, f32 t)
 {
     return (a * (1 - t)) + (b * t);
+}
+
+static u32
+ToString(u32 value, char *buffer)
+{
+    // Split the value into digits
+    u32 carry = value;
+
+    for (u8 i = 0; i < MAX_DIGITS; i++)
+    {
+        u32 digit = carry;
+        carry = 0;
+
+        while (digit >= 10)
+        {
+            digit -= 10;
+            carry++;
+        }
+
+        buffer[i] = digit;
+    }
+
+    // Calc total number of digits
+    s8 length = MAX_DIGITS;
+
+    while (*(buffer + length - 1) == 0 && length > 1)
+    {
+        length--;
+    }
+
+    // Reverse digits
+    for (s8 i = 0; i < length / 2; i++)
+    {
+        char temp = buffer[i];
+        buffer[i] = buffer[length - i - 1];
+        buffer[length - i - 1] = temp;
+    }
+
+    // Convert to ascii
+    for (s8 i = 0; i < length; i++)
+    {
+        buffer[i] = '0' + buffer[i];
+    }
+
+    return length;
 }

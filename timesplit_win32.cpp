@@ -2,19 +2,21 @@
 #include "timesplit.cpp"
 
 #define WIN32_LEAN_AND_MEAN 
+
 #include <Windows.h>
-#include <Windowsx.h> // for mouse move stuff
-#include <dwmapi.h> // Dark titlebar
-#include <stdio.h>
-#include <assert.h>
-#include <d3d9.h>
+#include <Windowsx.h>
 #include <d3d11.h>
 
 #pragma comment(lib, "user32")
-#pragma comment(lib, "dwmapi") 
-#pragma comment(lib, "d3d9")
+#pragma comment(lib, "kernel32")
 #pragma comment(lib, "d3d11")
-#pragma comment(lib, "dxgi")
+
+#define ASSERT(expr) if (!expr) *(int *)0
+
+#define WINDOW_WIDTH 150
+#define WINDOW_HEIGHT 100
+#define CONFIG_FILE_NAME "config.bin"
+#define MAX_VERTICES 30
 
 struct Texture
 {
@@ -50,16 +52,24 @@ Win32LoadResource(const char *name, const char *type);
 static LRESULT 
 WndProc(HWND window, u32 message, WPARAM wParam, LPARAM lParam);
 
-static const char *CONFIG_FILE_NAME = "config.bin";
-static const int WINDOW_WIDTH = 150;
-static const int WINDOW_HEIGHT = 100;
+static void
+Win32Start();
+
+static void *
+Win32Alloc(u32 size);
+
+static void
+Win32Free(void *buffer);
+
+static void *
+Win32Realloc(void *buffer, u32 size);
 
 static HWND sHwnd;
 static RenderPacket *sRenderQueue;
 static u32 sRenderQueueCount;
-static u32 sRenderQueueCapacity = 30;
+static u32 sRenderQueueCapacity;
 static Vertex *sStagingVertexBuffer; // TODO(poe): is this really needed?
-static u32 sVertexBufferCapacity = 30;
+static u32 sVertexBufferCapacity;
 static PersistantConfig sConfig;
 static Vector2 sAtlasSize;
 static bool sIsDragging;
@@ -74,9 +84,21 @@ static IDXGISwapChain *sSwapChain;
 static ID3D11RenderTargetView *sBackbufferRtv;
 static ID3D11Buffer *sVertexBuffer;
 
-s32 
-WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdArgs, s32 cmdShow) 
+extern "C"
 {
+    void
+    WinMainCRTStartup()
+    {
+        WinMain(GetModuleHandle(NULL), NULL, 0, 0);
+        ExitProcess(0);
+    }
+}
+
+int
+WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
+{
+    sIsDragging = false;
+
     // TODO(poe): read config as plaintext
     // Read persistent config from disk
     {
@@ -124,14 +146,10 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdArgs, s32 cmdShow)
                 WINDOW_HEIGHT,           // height
                 NULL,                    // parent
                 NULL,                    // menu
-                instance,                // instance
+                GetModuleHandle(NULL),   // instance
                 NULL);                   // param
 
         SetLayeredWindowAttributes(sHwnd, 0, (int)(255 * 0.9f), LWA_ALPHA);
-
-        BOOL useDarkMode = true;
-        DwmSetWindowAttribute(sHwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, 
-                &useDarkMode, sizeof(BOOL));
 
         RECT rect;
         GetClientRect(sHwnd, &rect);
@@ -182,6 +200,8 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdArgs, s32 cmdShow)
         Resource psRes = Win32LoadResource("ShaderPs", "CUSTOM");
         Resource bmpRes = Win32LoadResource("Atlas", "CUSTOM");
 
+        // TODO(poe): could cut a lot of filesize down by compressing the atlas: would be really simple,
+        // RLE would do well
         // NOTE(poe): Quick and dirty BMP loading 
         // https://en.wikipedia.org/wiki/BMP_file_format#DIBs_in_memory
         char *atlasBmpData = (char *)bmpRes.data;
@@ -237,6 +257,7 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdArgs, s32 cmdShow)
 
         // NOTE(poe): Vertex buffer is updated every frame with tinted,
         // UV-shifted rects in screen space via Update code.
+        sVertexBufferCapacity = MAX_VERTICES;
         int vertexBufferBytes = sVertexBufferCapacity * sizeof(Vertex) * 6;
         D3D11_BUFFER_DESC vbd = {};
         vbd.Usage = D3D11_USAGE_DYNAMIC;
@@ -244,7 +265,7 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdArgs, s32 cmdShow)
         vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
         vbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         sDevice->CreateBuffer(&vbd, NULL, &sVertexBuffer);
-        sStagingVertexBuffer = (Vertex *)malloc(vertexBufferBytes);
+        sStagingVertexBuffer = (Vertex *)Win32Alloc(vertexBufferBytes);
         UINT stride = sizeof(Vertex);
         UINT offset = 0;
         sContext->IASetVertexBuffers(0, 1, &sVertexBuffer, &stride, &offset);
@@ -270,8 +291,10 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdArgs, s32 cmdShow)
 
     // NOTE(poe): This is where pending render requests are stored 
     // until rendering actually begins
+    sRenderQueueCapacity = MAX_VERTICES;
+    sRenderQueueCount = 0;
     int renderQueueBytes = sizeof(RenderPacket) * sRenderQueueCapacity;
-    sRenderQueue = (RenderPacket *)malloc(renderQueueBytes);
+    sRenderQueue = (RenderPacket *)Win32Alloc(renderQueueBytes);
 
     // TODO(poe): Timing is handled like a classic game, but since this 
     // is a timer app, maybe syncing the deltaTime to a 1-second interval 
@@ -284,7 +307,7 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdArgs, s32 cmdShow)
 
     Start(&sConfig.state);
     bool isRunning = true;
-    ShowWindow(sHwnd, cmdShow);
+    ShowWindow(sHwnd, SW_SHOW);
 
     while (isRunning) 
     {
@@ -385,7 +408,6 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdArgs, s32 cmdShow)
         WriteFile(file, &sConfig, sizeof(sConfig), &bytesRead, NULL);
         CloseHandle(file);
     }
-    return 0;
 }
 
 Vector2
@@ -415,8 +437,8 @@ PlatformRenderSubmit(RenderPacket packet)
     if (sRenderQueueCount + 1 > sRenderQueueCapacity)
     {
         sRenderQueueCapacity *= 2;
-        int renderQueueSize = sizeof(RenderPacket) * sRenderQueueCapacity;
-        sRenderQueue = (RenderPacket *)realloc(sRenderQueue, renderQueueSize);
+        int size = sizeof(RenderPacket) * sRenderQueueCapacity;
+        sRenderQueue = (RenderPacket *)Win32Realloc(sRenderQueue, size);
     }
 
     sRenderQueue[sRenderQueueCount] = packet;
@@ -427,13 +449,13 @@ static Resource
 Win32LoadResource(const char *name, const char *type)
 {
     HRSRC resInfo = FindResource(NULL, name, type);
-    assert(resInfo != NULL && "Failed to find resource");
+    ASSERT(resInfo != NULL && "Failed to find resource");
 
     HGLOBAL resData = LoadResource(NULL, resInfo);
-    assert(resData != NULL && "Failed to load resource");
+    ASSERT(resData != NULL && "Failed to load resource");
 
     void *resPtr = LockResource(resData);
-    assert(resPtr != NULL && "Failed to lock resource");
+    ASSERT(resPtr != NULL && "Failed to lock resource");
 
     Resource resource;
     resource.data = resPtr;
@@ -503,6 +525,13 @@ WndProc(HWND window, u32 message, WPARAM wParam, LPARAM lParam)
                 PostQuitMessage(0);
             }
 
+            if (justPressed && wParam == VK_BACK)
+            {
+                // TODO(poe): context menu with start, pause, reset controls would be cool
+                sConfig.state.elapsed = 0;
+                sConfig.state.direction = DIRECTION_POSITIVE;
+            }
+
             break;
         }
         case WM_MOVE:
@@ -519,4 +548,25 @@ WndProc(HWND window, u32 message, WPARAM wParam, LPARAM lParam)
     }
 
     return 0;
+}
+
+static void *
+Win32Alloc(u32 bytes)
+{
+    HANDLE heap = GetProcessHeap();
+    return HeapAlloc(heap, HEAP_ZERO_MEMORY, bytes);
+}
+
+static void *
+Win32Realloc(void *buffer, u32 size)
+{
+    HANDLE heap = GetProcessHeap();
+    return HeapReAlloc(heap, HEAP_ZERO_MEMORY, buffer, size);
+}
+
+static void
+Win32Free(void *buffer)
+{
+    HANDLE heap = GetProcessHeap();
+    HeapFree(heap, 0, buffer);
 }
