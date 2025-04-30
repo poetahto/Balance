@@ -2,13 +2,13 @@ struct Attributes
 {
     float2 pos : POSITION;
     float2 uv : TEXCOORD;
-    float4 color : COLOR;
+    float tint : COLOR;
 };
 
 struct Varyings
 {
     float4 clipPos : SV_POSITION;
-    float4 color : COLOR;
+    float tint : COLOR;
     float2 uv : TEXCOORD;
 };
 
@@ -19,7 +19,7 @@ Varyings VSMain(Attributes input)
 {
     Varyings output;
     output.clipPos = float4(input.pos, 0, 1);
-    output.color = input.color;
+    output.tint = input.tint;
     output.uv = input.uv;
     return output;
 }
@@ -33,5 +33,5 @@ float4 PSMain(Varyings input) : SV_TARGET
         discard;
     }
 
-    return atlasColor * input.color;
+    return atlasColor * input.tint;
 }

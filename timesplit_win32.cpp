@@ -15,7 +15,7 @@
 #define WINDOW_WIDTH 150
 #define WINDOW_HEIGHT 100
 #define CONFIG_FILE_NAME "config.bin"
-#define MAX_VERTICES 30
+#define MAX_RECTS 30
 
 struct Resource
 {
@@ -23,64 +23,48 @@ struct Resource
     int length;
 };
 
-// TODO(poe): this isnt useful, remove
-struct Vector2
-{
-    f32 x, y;
-};
-
 struct Vertex
 {
-    Vector2 pos;
-    Vector2 uv;
-    Color color;
+    float pos[2];
+    float uv[2];
+    float tint;
 };
 
-// TODO(poe): typo?
+struct RenderQueue
+{
+    int count;
+    float positions[MAX_RECTS][6][2];
+    float texcoords[MAX_RECTS][6][2];
+    float tints[MAX_RECTS];
+};
+
+// TODO(poe): typo? also make clear overlap/diff from "State" struct
 struct PersistantConfig
 {
-    int windowX;
-    int windowY;
-    State state;
+    POINT windowPosition;
+    struct State state;
 };
 
-// NOTE(poe): In order to make the executable truely portable, binary data
-// is packed within the executable using the Win32 resource system.
-// See file "timesplit.rc"
+static LRESULT 
+WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+
 static Resource
 Win32LoadResource(const char *name, const char *type);
 
-static LRESULT 
-WndProc(HWND window, u32 message, WPARAM wParam, LPARAM lParam);
-
-static void
-Win32Start();
-
-static void *
-Win32Alloc(u32 size);
-
-static void
-Win32Free(void *buffer);
-
-static void *
-Win32Realloc(void *buffer, u32 size);
-
 static HWND sHwnd;
-static RenderPacket *sRenderQueue;
-static u32 sRenderQueueCount;
-static u32 sRenderQueueCapacity;
-static u32 sVertexBufferCapacity;
+static RenderQueue sRenderQueue;
 static PersistantConfig sConfig;
-static Vector2 sAtlasSize;
+static int sAtlasWidth;
+static int sAtlasHeight;
 static bool sIsDragging;
 static POINT sDragOrigin;
 static POINT sWindowOrigin;
-
 static ID3D11Device *sDevice;
 static ID3D11DeviceContext *sContext;
 static IDXGISwapChain *sSwapChain;
 static ID3D11RenderTargetView *sBackbufferRtv;
 static ID3D11Buffer *sVertexBuffer;
+static bool sWindowVisible;
 
 extern "C"
 {
@@ -92,20 +76,30 @@ extern "C"
     }
 }
 
+BOOL 
+MonitorEnumProc(HMONITOR monitor, HDC hdc, LPRECT rect, LPARAM userData)
+{
+    MONITORINFO info;
+    info.cbSize = sizeof(MONITORINFO);
+    GetMonitorInfo(monitor, &info);
+
+    if (PtInRect(&info.rcMonitor, sConfig.windowPosition))
+    {
+        sWindowVisible = true;
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
 int
 WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
 {
     sIsDragging = false;
+    sRenderQueue.count = 0;
 
-    // TODO(poe): read config as plaintext
     // Read persistent config from disk
     {
-        // Reasonable window defaults
-        sConfig.windowX = CW_USEDEFAULT;
-        sConfig.windowY = CW_USEDEFAULT;
-        sConfig.state.elapsed = 0;
-        sConfig.state.timerState = TIMER_STATE_INCREASING;
-
         HANDLE file = CreateFile(
                 CONFIG_FILE_NAME, 
                 GENERIC_READ,           // Usage
@@ -114,9 +108,22 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
                 OPEN_ALWAYS,            // Creation
                 FILE_ATTRIBUTE_NORMAL,  // Flags
                 NULL);                  // Template
+
         DWORD bytesRead;
         ReadFile(file, &sConfig, sizeof(sConfig), &bytesRead, NULL);
         CloseHandle(file);
+
+        // NOTE(poe): Since this window doesn't show up in the alt-tab or
+        // task bar, it is important to ensure it is visible at all times.
+        // We explicitly iterate the monitors to ensure we are on-screen.
+        sWindowVisible = false;
+        EnumDisplayMonitors(NULL, NULL, MonitorEnumProc, 0);
+
+        if (!sWindowVisible)
+        {
+            sConfig.windowPosition.x = 0;
+            sConfig.windowPosition.y = 0;
+        }
     }
 
     // Create window
@@ -140,8 +147,8 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
                 wndClass.lpszClassName,  // class
                 "Balance",               // title
                 style,                   // flags
-                sConfig.windowX,         // x
-                sConfig.windowY,         // y
+                sConfig.windowPosition.x,// x
+                sConfig.windowPosition.y,// y
                 WINDOW_WIDTH,            // width
                 WINDOW_HEIGHT,           // height
                 NULL,                    // parent
@@ -191,18 +198,17 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         // texture. We set up all of this state once at initialization.
         // Important binary data is stored within the executable using 
         // win32 resources
-        Resource vsRes = Win32LoadResource("ShaderVs", "CUSTOM");
-        Resource psRes = Win32LoadResource("ShaderPs", "CUSTOM");
+        Resource vsRes = Win32LoadResource("VertexShader", "CUSTOM");
+        Resource psRes = Win32LoadResource("PixelShader", "CUSTOM");
         Resource bmpRes = Win32LoadResource("Atlas", "CUSTOM");
 
         // NOTE(poe): Quick and dirty BMP loading 
         // https://en.wikipedia.org/wiki/BMP_file_format#DIBs_in_memory
         char *atlasBmpData = (char *)bmpRes.data;
         int atlasPixelOffset = *(int *)(atlasBmpData + 0x0A);
-        int atlasWidth = *(int *)(atlasBmpData + 0x12);
-        int atlasHeight = *(int *)(atlasBmpData + 0x16);
+        sAtlasWidth = *(int *)(atlasBmpData + 0x12);
+        sAtlasHeight = *(int *)(atlasBmpData + 0x16);
         char *atlasPixels = atlasBmpData + atlasPixelOffset;
-        sAtlasSize = {(float)atlasWidth, (float)atlasHeight};
 
         // NOTE(poe): we just assume the BMP we load is this format. This could
         // fail (BMPs can have different formats), but this is simple
@@ -211,15 +217,15 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         D3D11_TEXTURE2D_DESC atlasTexDesc = {};
         atlasTexDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         atlasTexDesc.Format = atlasFormat;
-        atlasTexDesc.Width = atlasWidth;
-        atlasTexDesc.Height = atlasHeight;
+        atlasTexDesc.Width = sAtlasWidth;
+        atlasTexDesc.Height = sAtlasHeight;
         atlasTexDesc.ArraySize = 1;
         atlasTexDesc.MipLevels = 1;
         atlasTexDesc.SampleDesc.Count = 1;
         atlasTexDesc.Usage = D3D11_USAGE_IMMUTABLE;
         D3D11_SUBRESOURCE_DATA atlasData = {};
         atlasData.pSysMem = atlasPixels;
-        atlasData.SysMemPitch = atlasWidth * 4;
+        atlasData.SysMemPitch = sAtlasWidth * 4;
         ID3D11Texture2D *atlasTex;
         sDevice->CreateTexture2D(&atlasTexDesc, &atlasData, &atlasTex);
         D3D11_SHADER_RESOURCE_VIEW_DESC atlasSrvDesc = {};
@@ -250,8 +256,7 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
 
         // NOTE(poe): Vertex buffer is updated every frame with tinted,
         // UV-shifted rects in screen space via Update code.
-        sVertexBufferCapacity = MAX_VERTICES;
-        int vertexBufferBytes = sVertexBufferCapacity * sizeof(Vertex) * 6;
+        int vertexBufferBytes = MAX_RECTS * sizeof(Vertex) * 6;
         D3D11_BUFFER_DESC vbd = {};
         vbd.Usage = D3D11_USAGE_DYNAMIC;
         vbd.ByteWidth = vertexBufferBytes;
@@ -269,7 +274,7 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
                 D3D11_APPEND_ALIGNED_ELEMENT},
             {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 
                 D3D11_APPEND_ALIGNED_ELEMENT},
-            {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 
+            {"COLOR", 0, DXGI_FORMAT_R32_FLOAT, 0, 
                 D3D11_APPEND_ALIGNED_ELEMENT},
         };
 
@@ -281,21 +286,14 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         sContext->IASetInputLayout(layout);
     }
 
-    // NOTE(poe): This is where pending render requests are stored 
-    // until rendering actually begins
-    sRenderQueueCapacity = MAX_VERTICES;
-    sRenderQueueCount = 0;
-    int renderQueueBytes = sizeof(RenderPacket) * sRenderQueueCapacity;
-    sRenderQueue = (RenderPacket *)Win32Alloc(renderQueueBytes);
-
     // TODO(poe): Timing is handled like a classic game, but since this 
     // is a timer app, maybe syncing the deltaTime to a 1-second interval 
     // would be more effecient. High-FPS (or even consistent time-step) 
     // not needed?
-    LARGE_INTEGER countsPerSecond;
-    QueryPerformanceFrequency(&countsPerSecond);
-    LARGE_INTEGER lastCount;
-    QueryPerformanceCounter(&lastCount);
+    LARGE_INTEGER tickFrequency;
+    QueryPerformanceFrequency(&tickFrequency);
+    LARGE_INTEGER lastTick;
+    QueryPerformanceCounter(&lastTick);
 
     Start(&sConfig.state);
     bool isRunning = true;
@@ -316,63 +314,40 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
             DispatchMessage(&msg);
         }
 
-        LARGE_INTEGER currentCount;
-        QueryPerformanceCounter(&currentCount);
-        LONGLONG elapsedCounts = currentCount.QuadPart - lastCount.QuadPart;
-        f32 deltaTime = (f32)elapsedCounts / (f32)countsPerSecond.QuadPart;
-        lastCount = currentCount;
+        LARGE_INTEGER currentTick;
+        QueryPerformanceCounter(&currentTick);
+        LONGLONG elapsedTicks = currentTick.QuadPart - lastTick.QuadPart;
+        float deltaTime = (float)elapsedTicks / (float)tickFrequency.QuadPart;
+        lastTick = currentTick;
 
         Update(deltaTime);
 
         // Render
-        f32 clearColor[] = {0, 0, 0, 1};
+        float clearColor[] = {0, 0, 0, 1};
         sContext->ClearRenderTargetView(sBackbufferRtv, clearColor);
         D3D11_MAPPED_SUBRESOURCE resource;
         sContext->Map(sVertexBuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &resource);
-        Vertex *vertices = (Vertex *)resource.pData;
+        Vertex (*vertices)[6] = (Vertex(*)[6])resource.pData;
 
-        for (u32 i = 0; i < sRenderQueueCount; i++)
+        for (int i = 0; i < sRenderQueue.count; i++)
         {
-            Vector2 min, max;
-            RenderPacket packet = sRenderQueue[i];
-            u32 vi = i * 6;
-
-            for (u8 j = 0; j < 6; j++)
+            for (int j = 0; j < 6; j++)
             {
-                vertices[vi + j].color = packet.color;
+                vertices[i][j].tint = sRenderQueue.tints[i];
+                vertices[i][j].pos[0] = sRenderQueue.positions[i][j][0];
+                vertices[i][j].pos[1] = sRenderQueue.positions[i][j][1];
+                vertices[i][j].uv[0] = sRenderQueue.texcoords[i][j][0];
+                vertices[i][j].uv[1] = sRenderQueue.texcoords[i][j][1];
             }
-
-            min.x = (f32)packet.src.x / sAtlasSize.x;
-            min.y = (f32)packet.src.y / sAtlasSize.y;
-            max.x = min.x + (f32)packet.src.width / sAtlasSize.x;
-            max.y = min.y + (f32)packet.src.height / sAtlasSize.y;
-            vertices[vi + 0].uv = {min.x, min.y};
-            vertices[vi + 1].uv = {min.x, max.y};
-            vertices[vi + 2].uv = {max.x, max.y};
-            vertices[vi + 3].uv = {max.x, max.y};
-            vertices[vi + 4].uv = {max.x, min.y};
-            vertices[vi + 5].uv = {min.x, min.y};
-
-            min.x = (f32)packet.dest.x / WINDOW_WIDTH * 2 - 1;
-            min.y = (f32)packet.dest.y / WINDOW_HEIGHT * 2 - 1;
-            max.x = min.x + (f32)packet.dest.width / WINDOW_WIDTH * 2;
-            max.y = min.y + (f32)packet.dest.height / WINDOW_HEIGHT * 2;
-            vertices[vi + 0].pos = {min.x, min.y};
-            vertices[vi + 1].pos = {min.x, max.y};
-            vertices[vi + 2].pos = {max.x, max.y};
-            vertices[vi + 3].pos = {max.x, max.y};
-            vertices[vi + 4].pos = {max.x, min.y};
-            vertices[vi + 5].pos = {min.x, min.y};
         }
 
         sContext->Unmap(sVertexBuffer, 0);
         sContext->OMSetRenderTargets(1, &sBackbufferRtv, NULL);
-        sContext->Draw(sRenderQueueCount * 6, 0);
+        sContext->Draw(sRenderQueue.count * 6, 0);
         sSwapChain->Present(1, 0);
-        sRenderQueueCount = 0;
+        sRenderQueue.count = 0;
     }
 
-    // TODO(poe): save config as plaintext
     // Save persistent config to disk
     {
         HANDLE file = CreateFile(
@@ -403,30 +378,61 @@ PlatformMouseState()
     return state;
 }
 
-u32 
+int 
 PlatformWidth()
 {
     return WINDOW_WIDTH;
 }
 
-u32 
+int 
 PlatformHeight()
 {
     return WINDOW_HEIGHT;
 }
 
+static void
+ScaleRect(struct Rect *rect, float width, float height)
+{
+    rect->x *= width;
+    rect->y *= height;
+    rect->width *= width;
+    rect->height *= height;
+}
+
+static void
+WriteVertexRect(struct Rect rect, float buffer[6][2])
+{
+    float minX = rect.x;
+    float minY = rect.y;
+    float maxX = rect.x + rect.width;
+    float maxY = rect.y + rect.height;
+
+    buffer[0][0] = minX;
+    buffer[0][1] = minY;
+    buffer[1][0] = minX;
+    buffer[1][1] = maxY;
+    buffer[2][0] = maxX;
+    buffer[2][1] = maxY;
+    buffer[3][0] = maxX;
+    buffer[3][1] = maxY;
+    buffer[4][0] = maxX;
+    buffer[4][1] = minY;
+    buffer[5][0] = minX;
+    buffer[5][1] = minY;
+}
+
 void
 PlatformRenderSubmit(RenderPacket packet)
 {
-    if (sRenderQueueCount + 1 > sRenderQueueCapacity)
-    {
-        sRenderQueueCapacity *= 2;
-        int size = sizeof(RenderPacket) * sRenderQueueCapacity;
-        sRenderQueue = (RenderPacket *)Win32Realloc(sRenderQueue, size);
-    }
-
-    sRenderQueue[sRenderQueueCount] = packet;
-    sRenderQueueCount++;
+    ScaleRect(&packet.src, 1.0f / sAtlasWidth, 1.0f / sAtlasHeight);
+    ScaleRect(&packet.dest, 2.0f / WINDOW_WIDTH, 2.0f / WINDOW_HEIGHT);
+    packet.dest.x--;
+    packet.dest.y--;
+    int i = sRenderQueue.count;
+    WriteVertexRect(packet.src, sRenderQueue.texcoords[i]);
+    WriteVertexRect(packet.dest, sRenderQueue.positions[i]);
+    sRenderQueue.tints[i] = packet.tint;
+    sRenderQueue.count++;
 }
 
 static Resource
@@ -448,7 +454,7 @@ Win32LoadResource(const char *name, const char *type)
 }
 
 static LRESULT 
-WndProc(HWND window, u32 message, WPARAM wParam, LPARAM lParam) 
+WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) 
 {
     switch (message) 
     {
@@ -516,8 +522,8 @@ WndProc(HWND window, u32 message, WPARAM wParam, LPARAM lParam)
         {
             RECT rect;
             GetWindowRect(window, &rect);
-            sConfig.windowX = rect.left;
-            sConfig.windowY = rect.top;
+            sConfig.windowPosition.x = rect.left;
+            sConfig.windowPosition.y = rect.top;
         }
         default: 
         {
@@ -526,25 +532,4 @@ WndProc(HWND window, u32 message, WPARAM wParam, LPARAM lParam)
     }
 
     return 0;
-}
-
-static void *
-Win32Alloc(u32 bytes)
-{
-    HANDLE heap = GetProcessHeap();
-    return HeapAlloc(heap, HEAP_ZERO_MEMORY, bytes);
-}
-
-static void *
-Win32Realloc(void *buffer, u32 size)
-{
-    HANDLE heap = GetProcessHeap();
-    return HeapReAlloc(heap, HEAP_ZERO_MEMORY, buffer, size);
-}
-
-static void
-Win32Free(void *buffer)
-{
-    HANDLE heap = GetProcessHeap();
-    HeapFree(heap, 0, buffer);
 }

@@ -1,4 +1,17 @@
-ShaderVs    CUSTOM  "build/shader_vs.cso"
-ShaderPs    CUSTOM  "build/shader_ps.cso"
-Atlas       CUSTOM  "atlas.bmp"
-MAINICON    ICON    "icon.ico"
+MAINICON ICON "icon.ico"
+
+Options MENU
+{
+    MENUITEM "Reset", 101
+    POPUP "Direction"
+    {
+        MENUITEM "Increasing", 201
+        MENUITEM "Decreasing", 202
+        MENUITEM "Paused", 203
+    }
+    MENUITEM "Quit", 102
+}
+
+VertexShader CUSTOM "build/shader_vs.cso"
+PixelShader CUSTOM "build/shader_ps.cso"
+Atlas CUSTOM "atlas.bmp"

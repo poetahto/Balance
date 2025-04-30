@@ -3,24 +3,13 @@
 #define ARR_LEN(arr) (sizeof(arr) / sizeof(arr[0]))
 
 #define DIGIT_MAX_COUNT 3
-#define DIGIT_SOURCE_HEIGHT 16
-#define DIGIT_SOURCE_WIDTH 12
-#define DIGIT_DISPLAY_SCALE 3
+#define DIGIT_SOURCE_HEIGHT 16.0f
+#define DIGIT_SOURCE_WIDTH 12.0f
+#define DIGIT_DISPLAY_SCALE 3.0f
 #define DIGIT_DISPLAY_WIDTH DIGIT_SOURCE_WIDTH * DIGIT_DISPLAY_SCALE
 #define DIGIT_DISPLAY_HEIGHT DIGIT_SOURCE_HEIGHT * DIGIT_DISPLAY_SCALE
-#define COLOR_HOVERED Color{1, 1, 1, 1}
-#define COLOR_DEFAULT Color{0.5, 0.5, 0.5, 1}
-
-typedef uint8_t u8;
-typedef uint16_t u16;
-typedef uint32_t u32;
-
-typedef int8_t s8;
-typedef int16_t s16;
-typedef int32_t s32;
-
-typedef float f32;
-typedef double f64;
+#define TINT_HOVERED 1.0f
+#define TINT_DEFAULT 0.5f
 
 enum TimerState
 {
@@ -29,102 +18,79 @@ enum TimerState
     TIMER_STATE_DECREASING,
 };
 
-// TODO(poe): this doesnt rlly have a purpose
-struct Color
-{
-    f32 r, g, b, a;
-};
-
 struct Rect
 {
-    s32 width, height, x, y;
+    float width, height, x, y;
 };
 
 struct RenderPacket
 {
-    Color color;
-    Rect src;
-    Rect dest;
+    float tint;
+    struct Rect src;
+    struct Rect dest;
 };
 
 struct Particle
 {
     float x, y;
-    f32 size; 
-    f32 speed;
-    Color color;
+    float size; 
+    float speed;
+    float tint;
 };
 
 // TODO(poe): naming here is confusing, clarify this is persistent? 
 struct State
 {
-    TimerState timerState;
-    f32 elapsed;
+    enum TimerState timerState;
+    float elapsed;
 };
 
 struct MouseState
 {
-    u32 x, y;
+    int x, y;
     bool isHeld;
 };
 
-extern MouseState
-PlatformMouseState();
+extern struct MouseState PlatformMouseState();
+extern int PlatformWidth();
+extern int PlatformHeight();
+extern void PlatformRenderSubmit(struct RenderPacket packet);
 
-extern u32 
-PlatformWidth();
+static float Lerp(float a, float b, float t);
+static float Abs(float value);
+static int GetDigits(int value, char *buffer);
+static float RandomRange(float min, float max);
 
-extern u32 
-PlatformHeight();
+static struct State *sState;
+static struct Particle sParticles[20];
+static uint32_t sRandomSeed;
+static struct MouseState sPrevMouseState;
 
-extern void
-PlatformRenderSubmit(RenderPacket packet);
-
-static f32 
-Lerp(f32 a, f32 b, f32 t);
-
-static f32
-Abs(f32 value);
-
-static u32
-GetDigits(u32 value, char *buffer);
-
-static float
-RandomRange(float min, float max);
-
-static State *sState;
-static Particle sParticles[20];
-static u32 sRandomSeed;
-static MouseState sPrevMouseState;
-
-void 
-Start(State *state)
+void Start(struct State *state)
 {
     sState = state;
     sRandomSeed = 73823; // anything besides 0 works
 
     for (int i = 0; i < ARR_LEN(sParticles); i++)
     {
-        sParticles[i].x = RandomRange(0, (f32)PlatformWidth());
-        sParticles[i].y = RandomRange(0, (f32)PlatformHeight());
+        sParticles[i].x = RandomRange(0, (float)PlatformWidth());
+        sParticles[i].y = RandomRange(0, (float)PlatformHeight());
 
-        // NOTE(poe): size, speed, and color are related and proportional:
+        // NOTE(poe): size, speed, and tint are related and proportional:
         // this is to give an illusion of depth. Should become exponentially
         // slower, and linearly fade/shrink
         float z = RandomRange(1, 8);
         float t = z / 8;
         sParticles[i].size = z;
         sParticles[i].speed = (z * z) * 0.25f;
-        float tint = Lerp(0.01f, 0.2f, t);
-        sParticles[i].color = {tint, tint, tint, 1};
+        sParticles[i].tint = Lerp(0.01f, 0.2f, t);
     }
 }
 
-void 
-Update(float deltaTime)
+void Update(float deltaTime)
 {
     float elapsed = sState->elapsed;
-    TimerState timerState = sState->timerState;
+    enum TimerState timerState = sState->timerState;
 
     switch (timerState)
     {
@@ -160,10 +126,10 @@ Update(float deltaTime)
             }
             else if (isHiddenBelow)
             {
-                sParticles[i].y = (f32)PlatformHeight();
+                sParticles[i].y = (float)PlatformHeight();
             }
 
-            sParticles[i].x = RandomRange(0, (f32)PlatformWidth());
+            sParticles[i].x = RandomRange(0, (float)PlatformWidth());
         }
 
         switch (timerState)
@@ -180,25 +146,25 @@ Update(float deltaTime)
                 }
         }
 
-        RenderPacket particle;
-        particle.color = sParticles[i].color;
-        particle.dest.width = (s32)sParticles[i].size;
-        particle.dest.height = (s32)sParticles[i].size;
-        particle.dest.x = (s32)sParticles[i].x;
-        particle.dest.y = (s32)sParticles[i].y;
+        struct RenderPacket particle;
+        particle.tint = sParticles[i].tint;
+        particle.dest.width = sParticles[i].size;
+        particle.dest.height = sParticles[i].size;
+        particle.dest.x = sParticles[i].x;
+        particle.dest.y = sParticles[i].y;
 
         // NOTE(poe): Sample a single white pixel for each particle.
         // See the atlas.bmp for reference
-        particle.src.width = 1;
-        particle.src.height = 1;
-        particle.src.x = 3;
-        particle.src.y = 3;
+        particle.src.width = 1.0f;
+        particle.src.height = 1.0f;
+        particle.src.x = 3.0f;
+        particle.src.y = 3.0f;
 
         PlatformRenderSubmit(particle);
     }
 
-    u32 minutes = 0;
-    u32 seconds = (u32)sState->elapsed;
+    int minutes = 0;
+    int seconds = (int)sState->elapsed;
 
     while (seconds >= 60)
     {
@@ -206,16 +172,16 @@ Update(float deltaTime)
         minutes++;
     }
 
-    u32 centerY = (u32)(PlatformHeight() * 0.5f);
-    u32 centerX = (u32)(PlatformWidth() * 0.5f);
+    int centerY = (int)(PlatformHeight() * 0.5f);
+    int centerX = (int)(PlatformWidth() * 0.5f);
 
     char digits[DIGIT_MAX_COUNT];
-    u32 digitCount = GetDigits(minutes, digits);
-    u32 totalDisplayWidth = DIGIT_DISPLAY_WIDTH * digitCount;
-    u32 digitStartX = centerX - (u32)(totalDisplayWidth * 0.5f);
-    u32 digitStartY = centerY - (u32)(DIGIT_DISPLAY_HEIGHT * 0.5f);
+    int digitCount = GetDigits(minutes, digits);
+    int totalDisplayWidth = (int)(DIGIT_DISPLAY_WIDTH * digitCount);
+    int digitStartX = centerX - (int)(totalDisplayWidth * 0.5f);
+    int digitStartY = centerY - (int)(DIGIT_DISPLAY_HEIGHT * 0.5f);
 
-    MouseState mouseState = PlatformMouseState();
+    struct MouseState mouseState = PlatformMouseState();
     bool isMouseJustPressed = mouseState.isHeld && !sPrevMouseState.isHeld;
     sPrevMouseState = mouseState;
 
@@ -228,7 +194,6 @@ Update(float deltaTime)
         mouseState.y < digitStartY + DIGIT_DISPLAY_HEIGHT;
 
     bool isHovered = isHoveredX && isHoveredY;
-    Color digitColor = isHovered ? COLOR_HOVERED : COLOR_DEFAULT;
 
     if (isHovered && isMouseJustPressed)
     {
@@ -252,18 +217,19 @@ Update(float deltaTime)
         }
     }
 
-    for (u32 i = 0; i < digitCount; i++)
+    struct RenderPacket digit;
+    digit.tint = isHovered ? TINT_HOVERED : TINT_DEFAULT;
+    digit.dest.width = DIGIT_DISPLAY_WIDTH;
+    digit.dest.height = DIGIT_DISPLAY_HEIGHT;
+    digit.dest.y = (float)digitStartY;
+    digit.src.width = DIGIT_SOURCE_WIDTH;
+    digit.src.height = DIGIT_SOURCE_HEIGHT;
+    digit.src.y = 0;
+
+    for (int i = 0; i < digitCount; i++)
     {
-        RenderPacket digit;
-        digit.color = digitColor;
-        digit.dest.width = DIGIT_DISPLAY_WIDTH;
-        digit.dest.height = DIGIT_DISPLAY_HEIGHT;
         digit.dest.x = digitStartX + (i * DIGIT_DISPLAY_WIDTH);
-        digit.dest.y = digitStartY;
-        digit.src.width = DIGIT_SOURCE_WIDTH;
-        digit.src.height = DIGIT_SOURCE_HEIGHT;
         digit.src.x = DIGIT_SOURCE_WIDTH * digits[i];
-        digit.src.y = 0;
         PlatformRenderSubmit(digit);
     }
 
@@ -272,42 +238,38 @@ Update(float deltaTime)
     sState->timerState = timerState;
 }
 
-static f32
-RandomRange(f32 min, f32 max)
+static float RandomRange(float min, float max)
 {
     // xorshift-32: https://en.wikipedia.org/wiki/Xorshift
-    u32 x = sRandomSeed;
+    uint32_t x = sRandomSeed;
     x ^= x << 13;
     x ^= x >> 17;
     x ^= x << 5;
     sRandomSeed = x;
 
-    f32 t = (f32)x / (f32)0xFF'FF'FF'FF;
+    float t = (float)x / (float)0xFF'FF'FF'FF;
     return Lerp(min, max, t);
 }
 
-static f32
-Abs(f32 value)
+static float Abs(float value)
 {
     if (value >= 0) return value;
     else return -value;
 }
 
-static f32 
-Lerp(f32 a, f32 b, f32 t)
+static float Lerp(float a, float b, float t)
 {
     return (a * (1 - t)) + (b * t);
 }
 
-static u32
-GetDigits(u32 value, char *buffer)
+static int GetDigits(int value, char *buffer)
 {
     // Split the value into digits
-    u32 carry = value;
+    int carry = value;
 
-    for (u8 i = 0; i < DIGIT_MAX_COUNT; i++)
+    for (int i = 0; i < DIGIT_MAX_COUNT; i++)
     {
-        u32 digit = carry;
+        int digit = carry;
         carry = 0;
 
         while (digit >= 10)
@@ -320,7 +282,7 @@ GetDigits(u32 value, char *buffer)
     }
 
     // Calc total number of digits
-    s8 length = DIGIT_MAX_COUNT;
+    int length = DIGIT_MAX_COUNT;
 
     while (*(buffer + length - 1) == 0 && length > 1)
     {
@@ -328,7 +290,7 @@ GetDigits(u32 value, char *buffer)
     }
 
     // Reverse digits
-    for (s8 i = 0; i < length / 2; i++)
+    for (int i = 0; i < length / 2; i++)
     {
         char temp = buffer[i];
         buffer[i] = buffer[length - i - 1];
