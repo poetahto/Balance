@@ -10,10 +10,10 @@
 #pragma comment(lib, "kernel32")
 #pragma comment(lib, "d3d11")
 
-#define ASSERT(expr) if (!expr) *(int *)0
-
+// TODO(poe): Allow user to resize via context menu?
 #define WINDOW_WIDTH 150
 #define WINDOW_HEIGHT 100
+
 #define CONFIG_FILE_NAME "config.bin"
 #define MAX_RECTS 30
 
@@ -51,19 +51,21 @@ WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
 static Resource
 Win32LoadResource(const char *name, const char *type);
 
+static void
+Win32EnsureWindowIsVisible(HWND hwnd);
+
+// TODO(poe): Most of the variables below don't need to be static.
+// In general, check to see how many of these are actually 100% needed.
 static HWND sHwnd;
-static RenderQueue sRenderQueue;
 static PersistantConfig sConfig;
 static int sAtlasWidth;
 static int sAtlasHeight;
+static HMENU sMenu;
+
+static RenderQueue sRenderQueue;
 static bool sIsDragging;
 static POINT sDragOrigin;
 static POINT sWindowOrigin;
-static ID3D11Device *sDevice;
-static ID3D11DeviceContext *sContext;
-static IDXGISwapChain *sSwapChain;
-static ID3D11RenderTargetView *sBackbufferRtv;
-static ID3D11Buffer *sVertexBuffer;
 static bool sWindowVisible;
 
 extern "C"
@@ -76,27 +78,12 @@ extern "C"
     }
 }
 
-BOOL 
-MonitorEnumProc(HMONITOR monitor, HDC hdc, LPRECT rect, LPARAM userData)
-{
-    MONITORINFO info;
-    info.cbSize = sizeof(MONITORINFO);
-    GetMonitorInfo(monitor, &info);
-
-    if (PtInRect(&info.rcMonitor, sConfig.windowPosition))
-    {
-        sWindowVisible = true;
-        return FALSE;
-    }
-
-    return TRUE;
-}
-
 int
 WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
 {
     sIsDragging = false;
     sRenderQueue.count = 0;
+    sMenu = GetSubMenu(LoadMenu(instance, "Options"), 0);
 
     // Read persistent config from disk
     {
@@ -112,18 +99,6 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         DWORD bytesRead;
         ReadFile(file, &sConfig, sizeof(sConfig), &bytesRead, NULL);
         CloseHandle(file);
-
-        // NOTE(poe): Since this window doesn't show up in the alt-tab or
-        // task bar, it is important to ensure it is visible at all times.
-        // We explicitly iterate the monitors to ensure we are on-screen.
-        sWindowVisible = false;
-        EnumDisplayMonitors(NULL, NULL, MonitorEnumProc, 0);
-
-        if (!sWindowVisible)
-        {
-            sConfig.windowPosition.x = 0;
-            sConfig.windowPosition.y = 0;
-        }
     }
 
     // Create window
@@ -141,6 +116,7 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
 
         DWORD style = 0;
         style |= WS_POPUP;
+        style |= WS_VISIBLE;
 
         sHwnd = CreateWindowEx(
                 styleEx,                 // ex style
@@ -156,11 +132,29 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
                 GetModuleHandle(NULL),   // instance
                 NULL);                   // param
 
+        // TODO(poe): Allow setting transparency from context menu?
         SetLayeredWindowAttributes(sHwnd, 0, (int)(255 * 0.9f), LWA_ALPHA);
+
+        // Since this window doesn't show up in the alt-tab or
+        // task bar, it is important to ensure it is visible at all times.
+        // We explicitly iterate the monitors to ensure we are on-screen.
+
+        // TODO(poe): If a monitor is disconnected, the window might become
+        // invisible. The fix below only works on _startup_, not at runtime.
+        // Can we possibly handle a window event (or worst-case occasionally
+        // poll), and re-run the visibility check / correction?
+
+        Win32EnsureWindowIsVisible(sHwnd);
     }
+
+    ID3D11DeviceContext *context;
+    IDXGISwapChain *swapChain;
+    ID3D11RenderTargetView *backbufferRtv;
+    ID3D11Buffer *vertexBuffer;
 
     // Setup Dx11 state
     {
+        ID3D11Device *device;
         DXGI_SWAP_CHAIN_DESC scd = {};
         scd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         scd.BufferCount = 2;
@@ -176,15 +170,11 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
                 NULL, D3D11_CREATE_DEVICE_DEBUG,
                 featureLevels, ARR_LEN(featureLevels),
                 D3D11_SDK_VERSION, 
-                &scd, 
-                &sSwapChain, 
-                &sDevice, 
-                NULL, 
-                &sContext);
+                &scd, &swapChain, &device, NULL, &context);
 
         ID3D11Texture2D *backbufferTex; 
-        sSwapChain->GetBuffer(0, IID_PPV_ARGS(&backbufferTex));
-        sDevice->CreateRenderTargetView(backbufferTex, NULL, &sBackbufferRtv);
+        swapChain->GetBuffer(0, IID_PPV_ARGS(&backbufferTex));
+        device->CreateRenderTargetView(backbufferTex, NULL, &backbufferRtv);
         backbufferTex->Release();
 
         D3D11_VIEWPORT viewport;
@@ -192,17 +182,16 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         viewport.Height = WINDOW_HEIGHT;
         viewport.MaxDepth = 1;
         viewport.MinDepth = 0;
-        sContext->RSSetViewports(1, &viewport);
-        
-        // NOTE(poe): All renderer calls happen via lookups into a 2D atlas 
-        // texture. We set up all of this state once at initialization.
-        // Important binary data is stored within the executable using 
-        // win32 resources
+        context->RSSetViewports(1, &viewport);
+
+        // Render packets lookup into a 2D atlas texture, stored as a BMP.
+        // Important binary data is stored within the executable 
+        // using win32 resources.
+        Resource bmpRes = Win32LoadResource("Atlas", "CUSTOM");
         Resource vsRes = Win32LoadResource("VertexShader", "CUSTOM");
         Resource psRes = Win32LoadResource("PixelShader", "CUSTOM");
-        Resource bmpRes = Win32LoadResource("Atlas", "CUSTOM");
 
-        // NOTE(poe): Quick and dirty BMP loading 
+        // Quick and dirty BMP loading.
         // https://en.wikipedia.org/wiki/BMP_file_format#DIBs_in_memory
         char *atlasBmpData = (char *)bmpRes.data;
         int atlasPixelOffset = *(int *)(atlasBmpData + 0x0A);
@@ -210,10 +199,11 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         sAtlasHeight = *(int *)(atlasBmpData + 0x16);
         char *atlasPixels = atlasBmpData + atlasPixelOffset;
 
-        // NOTE(poe): we just assume the BMP we load is this format. This could
-        // fail (BMPs can have different formats), but this is simple
+        // We just assume the BMP matches this format. This could fail 
+        // (BMPs can have different formats), but this is simple and works.
         DXGI_FORMAT atlasFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 
+        ID3D11ShaderResourceView *atlasSrv;
         D3D11_TEXTURE2D_DESC atlasTexDesc = {};
         atlasTexDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         atlasTexDesc.Format = atlasFormat;
@@ -227,80 +217,80 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         atlasData.pSysMem = atlasPixels;
         atlasData.SysMemPitch = sAtlasWidth * 4;
         ID3D11Texture2D *atlasTex;
-        sDevice->CreateTexture2D(&atlasTexDesc, &atlasData, &atlasTex);
+        device->CreateTexture2D(&atlasTexDesc, &atlasData, &atlasTex);
         D3D11_SHADER_RESOURCE_VIEW_DESC atlasSrvDesc = {};
         atlasSrvDesc.Format = atlasFormat;
         atlasSrvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
         atlasSrvDesc.Texture2D.MipLevels = -1;
-        ID3D11ShaderResourceView *atlasSrv;
-        sDevice->CreateShaderResourceView(atlasTex, &atlasSrvDesc, &atlasSrv);
+        device->CreateShaderResourceView(atlasTex, &atlasSrvDesc, &atlasSrv);
         atlasTex->Release();
-        sContext->PSSetShaderResources(0, 1, &atlasSrv);
+        context->PSSetShaderResources(0, 1, &atlasSrv);
 
+        ID3D11SamplerState *atlasSampler;
         D3D11_SAMPLER_DESC atlasSamplerDesc = {};
         atlasSamplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
         atlasSamplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
         atlasSamplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
         atlasSamplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
-        ID3D11SamplerState *atlasSampler;
-        sDevice->CreateSamplerState(&atlasSamplerDesc, &atlasSampler);
-        sContext->PSSetSamplers(0, 1, &atlasSampler);
+        device->CreateSamplerState(&atlasSamplerDesc, &atlasSampler);
+        context->PSSetSamplers(0, 1, &atlasSampler);
 
         ID3D11VertexShader *atlasVs;
-        sDevice->CreateVertexShader(vsRes.data, vsRes.length, NULL, &atlasVs);
-        sContext->VSSetShader(atlasVs, NULL, 0);
+        device->CreateVertexShader(vsRes.data, vsRes.length, NULL, &atlasVs);
+        context->VSSetShader(atlasVs, NULL, 0);
 
         ID3D11PixelShader *atlasPs;
-        sDevice->CreatePixelShader(psRes.data, psRes.length, NULL, &atlasPs);
-        sContext->PSSetShader(atlasPs, NULL, 0);
+        device->CreatePixelShader(psRes.data, psRes.length, NULL, &atlasPs);
+        context->PSSetShader(atlasPs, NULL, 0);
 
         // NOTE(poe): Vertex buffer is updated every frame with tinted,
-        // UV-shifted rects in screen space via Update code.
-        int vertexBufferBytes = MAX_RECTS * sizeof(Vertex) * 6;
+        // UV-shifted rects in screen space.
         D3D11_BUFFER_DESC vbd = {};
         vbd.Usage = D3D11_USAGE_DYNAMIC;
-        vbd.ByteWidth = vertexBufferBytes;
+        vbd.ByteWidth = MAX_RECTS * sizeof(Vertex) * 6;
         vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
         vbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        sDevice->CreateBuffer(&vbd, NULL, &sVertexBuffer);
+        device->CreateBuffer(&vbd, NULL, &vertexBuffer);
         UINT stride = sizeof(Vertex);
         UINT offset = 0;
-        sContext->IASetVertexBuffers(0, 1, &sVertexBuffer, &stride, &offset);
-        sContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->IASetVertexBuffers(0, 1, &vertexBuffer, &stride, &offset);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
-        D3D11_INPUT_ELEMENT_DESC elements[] = 
+        D3D11_INPUT_ELEMENT_DESC elements[3] = {};
+        elements[0].SemanticName = "POSITION";
+        elements[0].Format = DXGI_FORMAT_R32G32_FLOAT;
+        elements[1].SemanticName = "TEXCOORD";
+        elements[1].Format = DXGI_FORMAT_R32G32_FLOAT;
+        elements[2].SemanticName = "COLOR";
+        elements[2].Format = DXGI_FORMAT_R32_FLOAT;
+
+        for (int i = 0; i < ARR_LEN(elements); i++)
         {
-            {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 
-                D3D11_APPEND_ALIGNED_ELEMENT},
-            {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 
-                D3D11_APPEND_ALIGNED_ELEMENT},
-            {"COLOR", 0, DXGI_FORMAT_R32_FLOAT, 0, 
-                D3D11_APPEND_ALIGNED_ELEMENT},
-        };
+            elements[i].AlignedByteOffset = D3D11_APPEND_ALIGNED_ELEMENT;
+        }
 
         ID3D11InputLayout *layout;
-        sDevice->CreateInputLayout(
-                elements, 3, 
-                vsRes.data, vsRes.length, 
-                &layout);
-        sContext->IASetInputLayout(layout);
+        device->CreateInputLayout(elements, 3, vsRes.data, 
+                vsRes.length, &layout);
+        context->IASetInputLayout(layout);
     }
 
     // TODO(poe): Timing is handled like a classic game, but since this 
-    // is a timer app, maybe syncing the deltaTime to a 1-second interval 
-    // would be more effecient. High-FPS (or even consistent time-step) 
-    // not needed?
+    // is a timer app, maybe syncing the deltaTime to a 1-second (or longer)
+    // interval would be more effecient. High-FPS (or even consistent 
+    // time-step) not needed?
     LARGE_INTEGER tickFrequency;
     QueryPerformanceFrequency(&tickFrequency);
     LARGE_INTEGER lastTick;
     QueryPerformanceCounter(&lastTick);
 
+    // Cross-platform initialization
     Start(&sConfig.state);
-    bool isRunning = true;
-    ShowWindow(sHwnd, SW_SHOW);
 
+    bool isRunning = true;
     while (isRunning) 
     {
+        // Process win32 messages
         MSG msg;
 
         while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) 
@@ -314,23 +304,32 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
             DispatchMessage(&msg);
         }
 
+        // Calculate delta time
         LARGE_INTEGER currentTick;
         QueryPerformanceCounter(&currentTick);
         LONGLONG elapsedTicks = currentTick.QuadPart - lastTick.QuadPart;
         float deltaTime = (float)elapsedTicks / (float)tickFrequency.QuadPart;
         lastTick = currentTick;
 
+        // Cross-platform update logic
         Update(deltaTime);
 
-        // Render
+        // Dx11 render
         float clearColor[] = {0, 0, 0, 1};
-        sContext->ClearRenderTargetView(sBackbufferRtv, clearColor);
+        context->ClearRenderTargetView(backbufferRtv, clearColor);
         D3D11_MAPPED_SUBRESOURCE resource;
-        sContext->Map(sVertexBuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &resource);
+        context->Map(vertexBuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &resource);
         Vertex (*vertices)[6] = (Vertex(*)[6])resource.pData;
 
         for (int i = 0; i < sRenderQueue.count; i++)
         {
+            // Each rect has 2 triangles (and 6 vertices).
+            // We interleave the vertex attributes, despite it 
+            // being stored in separate streams.
+
+            // TODO(poe): Experiment with passing the vertex attribute
+            // data to the shader in a non-interleaved format, for science.
+
             for (int j = 0; j < 6; j++)
             {
                 vertices[i][j].tint = sRenderQueue.tints[i];
@@ -341,14 +340,14 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
             }
         }
 
-        sContext->Unmap(sVertexBuffer, 0);
-        sContext->OMSetRenderTargets(1, &sBackbufferRtv, NULL);
-        sContext->Draw(sRenderQueue.count * 6, 0);
-        sSwapChain->Present(1, 0);
+        context->Unmap(vertexBuffer, 0);
+        context->OMSetRenderTargets(1, &backbufferRtv, NULL);
+        context->Draw(sRenderQueue.count * 6, 0);
+        swapChain->Present(1, 0);
         sRenderQueue.count = 0;
     }
 
-    // Save persistent config to disk
+    // Save persistent config to disk, right before we quit.
     {
         HANDLE file = CreateFile(
                 CONFIG_FILE_NAME, 
@@ -364,6 +363,9 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
     }
 }
 
+// TODO(poe): Pass a single "PlatformState" struct to the update 
+// function, instead of all these disparate polling functions that are
+// used only once?
 MouseState
 PlatformMouseState()
 {
@@ -421,6 +423,7 @@ WriteVertexRect(struct Rect rect, float buffer[6][2])
     buffer[5][1] = minY;
 }
 
+// TODO(poe): Can we possibly move this out of the platform layer?
 void
 PlatformRenderSubmit(RenderPacket packet)
 {
@@ -458,11 +461,25 @@ WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
     switch (message) 
     {
-        // TODO(poe): context menu with state controls, quit
-        
-        case WM_DESTROY: 
+        case WM_CONTEXTMENU:
         {
-            PostQuitMessage(0);
+            TrackPopupMenu(sMenu, TPM_LEFTALIGN | TPM_LEFTBUTTON, 
+                    GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), 
+                    0, window, NULL);
+            break;
+        }
+        case WM_COMMAND:
+        {
+            State state = sConfig.state;
+
+            switch (LOWORD(wParam))
+            {
+                case 101: state.elapsed = 0; break;
+                case 102: state.curState = TIMER_STATE_INCREASING; break;
+                case 103: PostQuitMessage(0); break;
+            }
+
+            sConfig.state = state;
             break;
         }
         case WM_LBUTTONDOWN:
@@ -500,11 +517,8 @@ WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
                 int posX = sWindowOrigin.x + offsetX;
                 int posY = sWindowOrigin.y + offsetY;
 
-                MoveWindow(
-                        window, 
-                        posX, posY, 
-                        WINDOW_WIDTH, WINDOW_HEIGHT, 
-                        TRUE);
+                MoveWindow(window, posX, posY, 
+                        WINDOW_WIDTH, WINDOW_HEIGHT, FALSE);
             }
 
             break;
@@ -518,12 +532,10 @@ WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 
             break;
         }
-        case WM_MOVE:
+        case WM_DESTROY: 
         {
-            RECT rect;
-            GetWindowRect(window, &rect);
-            sConfig.windowPosition.x = rect.left;
-            sConfig.windowPosition.y = rect.top;
+            PostQuitMessage(0);
+            break;
         }
         default: 
         {
@@ -532,4 +544,32 @@ WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
     }
 
     return 0;
+}
+
+static BOOL 
+MonitorEnumProc(HMONITOR monitor, HDC hdc, LPRECT rect, LPARAM userData)
+{
+    MONITORINFO info;
+    info.cbSize = sizeof(MONITORINFO);
+    GetMonitorInfo(monitor, &info);
+
+    if (PtInRect(&info.rcMonitor, sConfig.windowPosition))
+    {
+        sWindowVisible = true;
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+static void
+Win32EnsureWindowIsVisible(HWND hwnd)
+{
+    sWindowVisible = false;
+    EnumDisplayMonitors(NULL, NULL, MonitorEnumProc, 0);
+
+    if (!sWindowVisible)
+    {
+        MoveWindow(hwnd, 0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, FALSE);
+    }
 }

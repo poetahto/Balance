@@ -2,14 +2,12 @@ MAINICON ICON "icon.ico"
 
 Options MENU
 {
-    MENUITEM "Reset", 101
-    POPUP "Direction"
+    POPUP "Options"
     {
-        MENUITEM "Increasing", 201
-        MENUITEM "Decreasing", 202
-        MENUITEM "Paused", 203
+        MENUITEM "Reset", 101
+        MENUITEM "Count Up", 102
+        MENUITEM "Quit", 103
     }
-    MENUITEM "Quit", 102
 }
 
 VertexShader CUSTOM "build/shader_vs.cso"

@@ -1,6 +1,7 @@
 #include <stdint.h>
 
 #define ARR_LEN(arr) (sizeof(arr) / sizeof(arr[0]))
+#define ASSERT(expr) if (!expr) *(int *)0
 
 #define DIGIT_MAX_COUNT 3
 #define DIGIT_SOURCE_HEIGHT 16.0f
@@ -41,7 +42,7 @@ struct Particle
 // TODO(poe): naming here is confusing, clarify this is persistent? 
 struct State
 {
-    enum TimerState timerState;
+    enum TimerState curState;
     float elapsed;
 };
 
@@ -90,9 +91,9 @@ void Start(struct State *state)
 void Update(float deltaTime)
 {
     float elapsed = sState->elapsed;
-    enum TimerState timerState = sState->timerState;
+    enum TimerState curState = sState->curState;
 
-    switch (timerState)
+    switch (curState)
     {
         case TIMER_STATE_INCREASING: 
             {
@@ -105,7 +106,7 @@ void Update(float deltaTime)
 
                 if (elapsed <= 0)
                 {
-                    timerState = TIMER_STATE_INCREASING;
+                    curState = TIMER_STATE_INCREASING;
                     elapsed = 0;
                 }
                 break;
@@ -132,7 +133,7 @@ void Update(float deltaTime)
             sParticles[i].x = RandomRange(0, (float)PlatformWidth());
         }
 
-        switch (timerState)
+        switch (curState)
         {
             case TIMER_STATE_INCREASING:
                 {
@@ -197,23 +198,16 @@ void Update(float deltaTime)
 
     if (isHovered && isMouseJustPressed)
     {
-        switch (timerState)
+        bool isIncreasing = curState == TIMER_STATE_INCREASING;
+        bool isDecreasing = curState == TIMER_STATE_DECREASING;
+
+        if (isIncreasing || isDecreasing)
         {
-            case TIMER_STATE_INCREASING: 
-                {
-                    timerState = TIMER_STATE_DECREASING;
-                    break;
-                }
-            case TIMER_STATE_DECREASING:
-                {
-                    timerState = TIMER_STATE_INCREASING;
-                    break;
-                }
-            case TIMER_STATE_PAUSED:
-                {
-                    timerState = TIMER_STATE_DECREASING;
-                    break;
-                }
+            curState = TIMER_STATE_PAUSED;
+        }
+        else
+        {
+            curState = TIMER_STATE_DECREASING;
         }
     }
 
@@ -235,7 +229,7 @@ void Update(float deltaTime)
 
     // Write-back updated state
     sState->elapsed = elapsed;
-    sState->timerState = timerState;
+    sState->curState = curState;
 }
 
 static float RandomRange(float min, float max)
