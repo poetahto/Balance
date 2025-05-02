@@ -52,18 +52,15 @@ Win32LoadResource(const char *name, const char *type);
 static void
 Win32EnsureWindowIsVisible(HWND hwnd);
 
-// TODO(poe): Most of the variables below don't need to be static.
-// In general, check to see how many of these are actually 100% needed.
-static int sAtlasWidth;
-static int sAtlasHeight;
-static HMENU sMenu;
-
 static PersistantConfig sConfig;
 static RenderQueue sRenderQueue;
-static bool sIsDragging;
+static HMENU sMenu;
 static POINT sDragOrigin;
 static POINT sWindowOrigin;
+static bool sIsDragging;
 static bool sWindowVisible;
+static int sAtlasWidth;
+static int sAtlasHeight;
 
 extern "C"
 {
