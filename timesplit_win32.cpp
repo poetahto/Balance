@@ -36,13 +36,6 @@ struct RenderQueue
     float tints[MAX_RECTS];
 };
 
-// TODO(poe): typo? also make clear overlap/diff from "State" struct
-struct PersistantConfig
-{
-    POINT windowPosition;
-    struct AppState state;
-};
-
 static LRESULT 
 WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
 
@@ -52,8 +45,8 @@ Win32LoadResource(const char *name, const char *type);
 static void
 Win32EnsureWindowIsVisible(HWND hwnd);
 
-static PersistantConfig sConfig;
-static RenderQueue sRenderQueue;
+static struct AppState sAppState;
+static struct RenderQueue sRenderQueue;
 static HMENU sMenu;
 static POINT sDragOrigin;
 static POINT sWindowOrigin;
@@ -83,6 +76,8 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
     platform.renderWidth = WINDOW_WIDTH;
     platform.renderHeight = WINDOW_HEIGHT;
 
+    int windowPosX, windowPosY;
+
     // Read persistent config from disk
     {
         HANDLE file = CreateFile(
@@ -95,7 +90,9 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
                 NULL);                  // Template
 
         DWORD bytesRead;
-        ReadFile(file, &sConfig, sizeof(sConfig), &bytesRead, NULL);
+        ReadFile(file, &sAppState, sizeof(sAppState), &bytesRead, NULL);
+        ReadFile(file, &windowPosX, sizeof(windowPosX), &bytesRead, NULL);
+        ReadFile(file, &windowPosY, sizeof(windowPosY), &bytesRead, NULL);
         CloseHandle(file);
     }
 
@@ -123,8 +120,8 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
                 wndClass.lpszClassName,  // class
                 "Balance",               // title
                 style,                   // flags
-                sConfig.windowPosition.x,// x
-                sConfig.windowPosition.y,// y
+                windowPosX,              // x
+                windowPosY,              // y
                 WINDOW_WIDTH,            // width
                 WINDOW_HEIGHT,           // height
                 NULL,                    // parent
@@ -278,7 +275,7 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
     QueryPerformanceCounter(&lastTick);
 
     // Cross-platform initialization
-    Start(platform, &sConfig.state);
+    Start(platform, &sAppState);
 
     bool isRunning = true;
     while (isRunning) 
@@ -354,6 +351,11 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
 
     // Save persistent config to disk, right before we quit.
     {
+        RECT windowRect;
+        GetWindowRect(hwnd, &windowRect);
+        windowPosX = windowRect.left;
+        windowPosY = windowRect.top;
+
         HANDLE file = CreateFile(
                 CONFIG_FILE_NAME, 
                 GENERIC_WRITE,          // Usage
@@ -362,8 +364,11 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
                 OPEN_ALWAYS,            // Creation
                 FILE_ATTRIBUTE_NORMAL,  // Flags
                 NULL);                  // Template
+
         DWORD bytesRead;
-        WriteFile(file, &sConfig, sizeof(sConfig), &bytesRead, NULL);
+        WriteFile(file, &sAppState, sizeof(sAppState), &bytesRead, NULL);
+        WriteFile(file, &windowPosX, sizeof(windowPosX), &bytesRead, NULL);
+        WriteFile(file, &windowPosY, sizeof(windowPosY), &bytesRead, NULL);
         CloseHandle(file);
     }
 }
@@ -448,16 +453,12 @@ WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
         }
         case WM_COMMAND:
         {
-            AppState state = sConfig.state;
-
             switch (LOWORD(wParam))
             {
-                case 101: state.elapsed = 0; break;
-                case 102: state.timerStatus = TIMER_STATUS_INCREASING; break;
+                case 101: sAppState.elapsed = 0; break;
+                case 102: sAppState.timerStatus = TIMER_STATUS_INCREASING; break;
                 case 103: PostQuitMessage(0); break;
             }
-
-            sConfig.state = state;
             break;
         }
         case WM_LBUTTONDOWN:
@@ -531,7 +532,7 @@ MonitorEnumProc(HMONITOR monitor, HDC hdc, LPRECT rect, LPARAM userData)
     info.cbSize = sizeof(MONITORINFO);
     GetMonitorInfo(monitor, &info);
 
-    if (PtInRect(&info.rcMonitor, sConfig.windowPosition))
+    if (PtInRect(&info.rcMonitor, sWindowOrigin))
     {
         sWindowVisible = true;
         return FALSE;
@@ -543,6 +544,11 @@ MonitorEnumProc(HMONITOR monitor, HDC hdc, LPRECT rect, LPARAM userData)
 static void
 Win32EnsureWindowIsVisible(HWND hwnd)
 {
+    RECT windowRect;
+    GetWindowRect(hwnd, &windowRect);
+    sWindowOrigin.x = windowRect.left;
+    sWindowOrigin.y = windowRect.top;
+
     sWindowVisible = false;
     EnumDisplayMonitors(NULL, NULL, MonitorEnumProc, 0);
 
