@@ -1,7 +1,6 @@
-#include "timesplit.cpp"
-
 #define WIN32_LEAN_AND_MEAN 
 
+#include "timesplit.cpp"
 #include <Windows.h>
 #include <Windowsx.h>
 #include <d3d11.h>
@@ -36,10 +35,17 @@ struct RenderQueue
     float tints[MAX_RECTS];
 };
 
-static LRESULT WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
-static struct Resource Win32LoadResource(const char *name, const char *type);
-static void Win32EnsureWindowIsVisible(HWND hwnd);
-static POINT Win32GetWindowPosition(HWND window);
+static LRESULT 
+WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+
+static struct Resource 
+Win32LoadResource(const char *name, const char *type);
+
+static void 
+Win32EnsureWindowIsVisible(HWND hwnd);
+
+static POINT 
+Win32GetWindowPosition(HWND window);
 
 static struct AppState sAppState;
 static struct RenderQueue sRenderQueue;
@@ -53,14 +59,16 @@ static int sAtlasHeight;
 
 extern "C"
 {
-    void WinMainCRTStartup()
+    void 
+    WinMainCRTStartup()
     {
         WinMain(GetModuleHandle(NULL), NULL, 0, 0);
         ExitProcess(0);
     }
 }
 
-int WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
+int 
+WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
 {
     sIsDragging = false;
     sRenderQueue.count = 0;
@@ -521,7 +529,7 @@ MonitorEnumProc(HMONITOR monitor, HDC hdc, LPRECT rect, LPARAM userData)
     return TRUE;
 }
 
-static void
+static void 
 Win32EnsureWindowIsVisible(HWND hwnd)
 {
     sWindowOrigin = Win32GetWindowPosition(hwnd);
@@ -534,7 +542,8 @@ Win32EnsureWindowIsVisible(HWND hwnd)
     }
 }
 
-static POINT Win32GetWindowPosition(HWND hwnd)
+static POINT 
+Win32GetWindowPosition(HWND hwnd)
 {
     RECT windowRect;
     GetWindowRect(hwnd, &windowRect);

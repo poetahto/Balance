@@ -55,20 +55,31 @@ struct AppState
     float elapsed;
 };
 
-extern void PlatformRenderSubmit(struct RenderPacket packet);
+extern void 
+PlatformRenderSubmit(struct RenderPacket packet);
 
-static float Lerp(float a, float b, float t);
-static float Abs(float value);
-static int GetDigits(int value, char *buffer);
-static float RandomRange(float min, float max);
-static bool DoesRectContain(struct Rect rect, float x, float y);
+static float 
+Lerp(float a, float b, float t);
+
+static float 
+Abs(float value);
+
+static int 
+GetDigits(int value, char *buffer);
+
+static float 
+RandomRange(float min, float max);
+
+static bool 
+DoesRectContain(struct Rect rect, float x, float y);
 
 static struct AppState *sState;
 static struct Particle sParticles[20];
 static uint32_t sRandomSeed;
 static bool sWasMouseHeld;
 
-void Start(struct PlatformState platform, struct AppState *state)
+void 
+Start(struct PlatformState platform, struct AppState *state)
 {
     sState = state;
     sRandomSeed = 73823; // anything besides 0 works
@@ -89,7 +100,8 @@ void Start(struct PlatformState platform, struct AppState *state)
     }
 }
 
-void Update(struct PlatformState platform)
+void 
+Update(struct PlatformState platform)
 {
     // Update timer state
     switch (sState->timerStatus)
@@ -228,7 +240,8 @@ void Update(struct PlatformState platform)
     }
 }
 
-static float RandomRange(float min, float max)
+static float 
+RandomRange(float min, float max)
 {
     // xorshift-32: https://en.wikipedia.org/wiki/Xorshift
     uint32_t x = sRandomSeed;
@@ -241,18 +254,21 @@ static float RandomRange(float min, float max)
     return Lerp(min, max, t);
 }
 
-static float Abs(float value)
+static float 
+Abs(float value)
 {
     if (value >= 0) return value;
     else return -value;
 }
 
-static float Lerp(float a, float b, float t)
+static float 
+Lerp(float a, float b, float t)
 {
     return (a * (1 - t)) + (b * t);
 }
 
-static int GetDigits(int value, char *buffer)
+static int 
+GetDigits(int value, char *buffer)
 {
     // Split the value into digits
     int carry = value;
@@ -290,7 +306,8 @@ static int GetDigits(int value, char *buffer)
     return length;
 }
 
-static bool DoesRectContain(struct Rect rect, float x, float y)
+static bool 
+DoesRectContain(struct Rect rect, float x, float y)
 {
     float startX = rect.x; 
     float endX = startX + rect.width;
