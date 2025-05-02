@@ -10,10 +10,8 @@
 #pragma comment(lib, "kernel32")
 #pragma comment(lib, "d3d11")
 
-// TODO(poe): Allow user to resize via context menu?
 #define WINDOW_WIDTH 150
 #define WINDOW_HEIGHT 100
-
 #define CONFIG_FILE_NAME "config.bin"
 #define MAX_RECTS 30
 
@@ -132,18 +130,11 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
                 GetModuleHandle(NULL),   // instance
                 NULL);                   // param
 
-        // TODO(poe): Allow setting transparency from context menu?
         SetLayeredWindowAttributes(sHwnd, 0, (int)(255 * 0.9f), LWA_ALPHA);
 
         // Since this window doesn't show up in the alt-tab or
         // task bar, it is important to ensure it is visible at all times.
         // We explicitly iterate the monitors to ensure we are on-screen.
-
-        // TODO(poe): If a monitor is disconnected, the window might become
-        // invisible. The fix below only works on _startup_, not at runtime.
-        // Can we possibly handle a window event (or worst-case occasionally
-        // poll), and re-run the visibility check / correction?
-
         Win32EnsureWindowIsVisible(sHwnd);
     }
 
@@ -461,6 +452,14 @@ WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
     switch (message) 
     {
+        case WM_DISPLAYCHANGE:
+        {
+            // This message arrives when a display is removed.
+            // If the window is only visible on the removed display
+            // we ensure it's moved to a better location.
+            Win32EnsureWindowIsVisible(window);
+            break;
+        }
         case WM_CONTEXTMENU:
         {
             TrackPopupMenu(sMenu, TPM_LEFTALIGN | TPM_LEFTBUTTON, 
