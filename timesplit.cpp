@@ -8,14 +8,15 @@
 #define DIGIT_DISPLAY_SCALE 3.0f
 #define DIGIT_DISPLAY_WIDTH DIGIT_SOURCE_WIDTH * DIGIT_DISPLAY_SCALE
 #define DIGIT_DISPLAY_HEIGHT DIGIT_SOURCE_HEIGHT * DIGIT_DISPLAY_SCALE
+
 #define TINT_HOVERED 1.0f
 #define TINT_DEFAULT 0.5f
 
-enum TimerState
+enum TimerStatus
 {
-    TIMER_STATE_PAUSED,
-    TIMER_STATE_INCREASING,
-    TIMER_STATE_DECREASING,
+    TIMER_STATUS_PAUSED,
+    TIMER_STATUS_INCREASING,
+    TIMER_STATUS_DECREASING,
 };
 
 struct Rect
@@ -48,10 +49,9 @@ struct PlatformState
     float deltaTime;
 };
 
-// TODO(poe): naming here is confusing, clarify this is persistent? 
-struct State
+struct AppState
 {
-    enum TimerState curState;
+    enum TimerStatus timerStatus;
     float elapsed;
 };
 
@@ -62,12 +62,12 @@ static float Abs(float value);
 static int GetDigits(int value, char *buffer);
 static float RandomRange(float min, float max);
 
-static struct State *sState;
+static struct AppState *sState;
 static struct Particle sParticles[20];
 static uint32_t sRandomSeed;
 static bool sWasMouseHeld;
 
-void Start(struct PlatformState platform, struct State *state)
+void Start(struct PlatformState platform, struct AppState *state)
 {
     sState = state;
     sRandomSeed = 73823; // anything besides 0 works
@@ -91,22 +91,22 @@ void Start(struct PlatformState platform, struct State *state)
 void Update(struct PlatformState platform)
 {
     float elapsed = sState->elapsed;
-    enum TimerState curState = sState->curState;
+    enum TimerStatus timerStatus = sState->timerStatus;
 
-    switch (curState)
+    switch (timerStatus)
     {
-        case TIMER_STATE_INCREASING: 
+        case TIMER_STATUS_INCREASING: 
         {
             elapsed += platform.deltaTime; 
             break;
         }
-        case TIMER_STATE_DECREASING: 
+        case TIMER_STATUS_DECREASING: 
         {
             elapsed -= platform.deltaTime; 
 
             if (elapsed <= 0)
             {
-                curState = TIMER_STATE_INCREASING;
+                timerStatus = TIMER_STATUS_INCREASING;
                 elapsed = 0;
             }
             break;
@@ -133,14 +133,14 @@ void Update(struct PlatformState platform)
             sParticles[i].x = RandomRange(0, (float)platform.renderWidth);
         }
 
-        switch (curState)
+        switch (timerStatus)
         {
-            case TIMER_STATE_INCREASING:
+            case TIMER_STATUS_INCREASING:
             {
                 sParticles[i].y += sParticles[i].speed * platform.deltaTime;
                 break;
             }
-            case TIMER_STATE_DECREASING:
+            case TIMER_STATUS_DECREASING:
             {
                 sParticles[i].y -= sParticles[i].speed * platform.deltaTime;
                 break;
@@ -197,16 +197,16 @@ void Update(struct PlatformState platform)
 
     if (isHovered && isMouseJustPressed)
     {
-        bool isIncreasing = curState == TIMER_STATE_INCREASING;
-        bool isDecreasing = curState == TIMER_STATE_DECREASING;
+        bool isIncreasing = timerStatus == TIMER_STATUS_INCREASING;
+        bool isDecreasing = timerStatus == TIMER_STATUS_DECREASING;
 
         if (isIncreasing || isDecreasing)
         {
-            curState = TIMER_STATE_PAUSED;
+            timerStatus = TIMER_STATUS_PAUSED;
         }
         else
         {
-            curState = TIMER_STATE_DECREASING;
+            timerStatus = TIMER_STATUS_DECREASING;
         }
     }
 
@@ -228,7 +228,7 @@ void Update(struct PlatformState platform)
 
     // Write-back updated state
     sState->elapsed = elapsed;
-    sState->curState = curState;
+    sState->timerStatus = timerStatus;
 }
 
 static float RandomRange(float min, float max)

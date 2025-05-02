@@ -40,7 +40,7 @@ struct RenderQueue
 struct PersistantConfig
 {
     POINT windowPosition;
-    struct State state;
+    struct AppState state;
 };
 
 static LRESULT 
@@ -448,12 +448,12 @@ WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
         }
         case WM_COMMAND:
         {
-            State state = sConfig.state;
+            AppState state = sConfig.state;
 
             switch (LOWORD(wParam))
             {
                 case 101: state.elapsed = 0; break;
-                case 102: state.curState = TIMER_STATE_INCREASING; break;
+                case 102: state.timerStatus = TIMER_STATUS_INCREASING; break;
                 case 103: PostQuitMessage(0); break;
             }
 
