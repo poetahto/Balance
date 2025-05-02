@@ -1,7 +1,6 @@
 #include <stdint.h>
 
 #define ARR_LEN(arr) (sizeof(arr) / sizeof(arr[0]))
-#define ASSERT(expr) if (!expr) *(int *)0
 
 #define DIGIT_MAX_COUNT 3
 #define DIGIT_SOURCE_HEIGHT 16.0f
@@ -39,6 +38,16 @@ struct Particle
     float tint;
 };
 
+struct PlatformState
+{
+    int mouseX;
+    int mouseY;
+    bool mouseHeld;
+    int renderWidth;
+    int renderHeight;
+    float deltaTime;
+};
+
 // TODO(poe): naming here is confusing, clarify this is persistent? 
 struct State
 {
@@ -46,15 +55,6 @@ struct State
     float elapsed;
 };
 
-struct MouseState
-{
-    int x, y;
-    bool isHeld;
-};
-
-extern struct MouseState PlatformMouseState();
-extern int PlatformWidth();
-extern int PlatformHeight();
 extern void PlatformRenderSubmit(struct RenderPacket packet);
 
 static float Lerp(float a, float b, float t);
@@ -65,17 +65,17 @@ static float RandomRange(float min, float max);
 static struct State *sState;
 static struct Particle sParticles[20];
 static uint32_t sRandomSeed;
-static struct MouseState sPrevMouseState;
+static bool sWasMouseHeld;
 
-void Start(struct State *state)
+void Start(struct PlatformState platform, struct State *state)
 {
     sState = state;
     sRandomSeed = 73823; // anything besides 0 works
 
     for (int i = 0; i < ARR_LEN(sParticles); i++)
     {
-        sParticles[i].x = RandomRange(0, (float)PlatformWidth());
-        sParticles[i].y = RandomRange(0, (float)PlatformHeight());
+        sParticles[i].x = RandomRange(0, (float)platform.renderWidth);
+        sParticles[i].y = RandomRange(0, (float)platform.renderHeight);
 
         // NOTE(poe): size, speed, and tint are related and proportional:
         // this is to give an illusion of depth. Should become exponentially
@@ -88,7 +88,7 @@ void Start(struct State *state)
     }
 }
 
-void Update(float deltaTime)
+void Update(struct PlatformState platform)
 {
     float elapsed = sState->elapsed;
     enum TimerState curState = sState->curState;
@@ -96,26 +96,26 @@ void Update(float deltaTime)
     switch (curState)
     {
         case TIMER_STATE_INCREASING: 
-            {
-                elapsed += deltaTime; 
-                break;
-            }
+        {
+            elapsed += platform.deltaTime; 
+            break;
+        }
         case TIMER_STATE_DECREASING: 
-            {
-                elapsed -= deltaTime; 
+        {
+            elapsed -= platform.deltaTime; 
 
-                if (elapsed <= 0)
-                {
-                    curState = TIMER_STATE_INCREASING;
-                    elapsed = 0;
-                }
-                break;
+            if (elapsed <= 0)
+            {
+                curState = TIMER_STATE_INCREASING;
+                elapsed = 0;
             }
+            break;
+        }
     }
 
     for (int i = 0; i < ARR_LEN(sParticles); i++) 
     {
-        bool isHiddenAbove = sParticles[i].y > PlatformHeight();
+        bool isHiddenAbove = sParticles[i].y > platform.renderHeight;
         bool isHiddenBelow = sParticles[i].y < -sParticles[i].size;
         bool isHidden = isHiddenAbove || isHiddenBelow;
 
@@ -127,24 +127,24 @@ void Update(float deltaTime)
             }
             else if (isHiddenBelow)
             {
-                sParticles[i].y = (float)PlatformHeight();
+                sParticles[i].y = (float)platform.renderHeight;
             }
 
-            sParticles[i].x = RandomRange(0, (float)PlatformWidth());
+            sParticles[i].x = RandomRange(0, (float)platform.renderWidth);
         }
 
         switch (curState)
         {
             case TIMER_STATE_INCREASING:
-                {
-                    sParticles[i].y += sParticles[i].speed * deltaTime;
-                    break;
-                }
+            {
+                sParticles[i].y += sParticles[i].speed * platform.deltaTime;
+                break;
+            }
             case TIMER_STATE_DECREASING:
-                {
-                    sParticles[i].y -= sParticles[i].speed * deltaTime;
-                    break;
-                }
+            {
+                sParticles[i].y -= sParticles[i].speed * platform.deltaTime;
+                break;
+            }
         }
 
         struct RenderPacket particle;
@@ -173,8 +173,8 @@ void Update(float deltaTime)
         minutes++;
     }
 
-    int centerY = (int)(PlatformHeight() * 0.5f);
-    int centerX = (int)(PlatformWidth() * 0.5f);
+    int centerY = (int)(platform.renderHeight * 0.5f);
+    int centerX = (int)(platform.renderWidth * 0.5f);
 
     char digits[DIGIT_MAX_COUNT];
     int digitCount = GetDigits(minutes, digits);
@@ -182,17 +182,16 @@ void Update(float deltaTime)
     int digitStartX = centerX - (int)(totalDisplayWidth * 0.5f);
     int digitStartY = centerY - (int)(DIGIT_DISPLAY_HEIGHT * 0.5f);
 
-    struct MouseState mouseState = PlatformMouseState();
-    bool isMouseJustPressed = mouseState.isHeld && !sPrevMouseState.isHeld;
-    sPrevMouseState = mouseState;
+    bool isMouseJustPressed = platform.mouseHeld && !sWasMouseHeld;
+    sWasMouseHeld = platform.mouseHeld;
 
     bool isHoveredX = 
-        mouseState.x > digitStartX && 
-        mouseState.x < digitStartX + totalDisplayWidth;
+        platform.mouseX > digitStartX && 
+        platform.mouseX < digitStartX + totalDisplayWidth;
 
     bool isHoveredY = 
-        mouseState.y > digitStartY &&
-        mouseState.y < digitStartY + DIGIT_DISPLAY_HEIGHT;
+        platform.mouseY > digitStartY &&
+        platform.mouseY < digitStartY + DIGIT_DISPLAY_HEIGHT;
 
     bool isHovered = isHoveredX && isHoveredY;
 

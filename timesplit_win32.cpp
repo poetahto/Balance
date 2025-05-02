@@ -54,12 +54,11 @@ Win32EnsureWindowIsVisible(HWND hwnd);
 
 // TODO(poe): Most of the variables below don't need to be static.
 // In general, check to see how many of these are actually 100% needed.
-static HWND sHwnd;
-static PersistantConfig sConfig;
 static int sAtlasWidth;
 static int sAtlasHeight;
 static HMENU sMenu;
 
+static PersistantConfig sConfig;
 static RenderQueue sRenderQueue;
 static bool sIsDragging;
 static POINT sDragOrigin;
@@ -83,6 +82,10 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
     sRenderQueue.count = 0;
     sMenu = GetSubMenu(LoadMenu(instance, "Options"), 0);
 
+    struct PlatformState platform = {};
+    platform.renderWidth = WINDOW_WIDTH;
+    platform.renderHeight = WINDOW_HEIGHT;
+
     // Read persistent config from disk
     {
         HANDLE file = CreateFile(
@@ -98,6 +101,8 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         ReadFile(file, &sConfig, sizeof(sConfig), &bytesRead, NULL);
         CloseHandle(file);
     }
+
+    HWND hwnd;
 
     // Create window
     {
@@ -116,7 +121,7 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         style |= WS_POPUP;
         style |= WS_VISIBLE;
 
-        sHwnd = CreateWindowEx(
+        hwnd = CreateWindowEx(
                 styleEx,                 // ex style
                 wndClass.lpszClassName,  // class
                 "Balance",               // title
@@ -130,12 +135,12 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
                 GetModuleHandle(NULL),   // instance
                 NULL);                   // param
 
-        SetLayeredWindowAttributes(sHwnd, 0, (int)(255 * 0.9f), LWA_ALPHA);
+        SetLayeredWindowAttributes(hwnd, 0, (int)(255 * 0.9f), LWA_ALPHA);
 
         // Since this window doesn't show up in the alt-tab or
         // task bar, it is important to ensure it is visible at all times.
         // We explicitly iterate the monitors to ensure we are on-screen.
-        Win32EnsureWindowIsVisible(sHwnd);
+        Win32EnsureWindowIsVisible(hwnd);
     }
 
     ID3D11DeviceContext *context;
@@ -150,7 +155,7 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         scd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         scd.BufferCount = 2;
         scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        scd.OutputWindow = sHwnd;
+        scd.OutputWindow = hwnd;
         scd.SampleDesc.Count = 1;
         scd.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
         scd.Windowed = true;
@@ -276,7 +281,7 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
     QueryPerformanceCounter(&lastTick);
 
     // Cross-platform initialization
-    Start(&sConfig.state);
+    Start(platform, &sConfig.state);
 
     bool isRunning = true;
     while (isRunning) 
@@ -296,14 +301,26 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         }
 
         // Calculate delta time
-        LARGE_INTEGER currentTick;
-        QueryPerformanceCounter(&currentTick);
-        LONGLONG elapsedTicks = currentTick.QuadPart - lastTick.QuadPart;
-        float deltaTime = (float)elapsedTicks / (float)tickFrequency.QuadPart;
-        lastTick = currentTick;
+        {
+            LARGE_INTEGER currentTick;
+            QueryPerformanceCounter(&currentTick);
+            LONGLONG elapsedTicks = currentTick.QuadPart - lastTick.QuadPart;
+            platform.deltaTime = (float)elapsedTicks / (float)tickFrequency.QuadPart;
+            lastTick = currentTick;
+        }
+
+        // Update mouse state
+        {
+            POINT mousePosition;
+            GetCursorPos(&mousePosition);
+            ScreenToClient(hwnd, &mousePosition);
+            platform.mouseX = mousePosition.x;
+            platform.mouseY = mousePosition.y;
+            platform.mouseHeld = GetKeyState(VK_LBUTTON) < 0;
+        }
 
         // Cross-platform update logic
-        Update(deltaTime);
+        Update(platform);
 
         // Dx11 render
         float clearColor[] = {0, 0, 0, 1};
@@ -352,35 +369,6 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         WriteFile(file, &sConfig, sizeof(sConfig), &bytesRead, NULL);
         CloseHandle(file);
     }
-}
-
-// TODO(poe): Pass a single "PlatformState" struct to the update 
-// function, instead of all these disparate polling functions that are
-// used only once?
-MouseState
-PlatformMouseState()
-{
-    POINT mousePosition;
-    GetCursorPos(&mousePosition);
-    ScreenToClient(sHwnd, &mousePosition);
-
-    MouseState state;
-    state.x = mousePosition.x;
-    state.y = mousePosition.y;
-    state.isHeld = GetKeyState(VK_LBUTTON) < 0;
-    return state;
-}
-
-int 
-PlatformWidth()
-{
-    return WINDOW_WIDTH;
-}
-
-int 
-PlatformHeight()
-{
-    return WINDOW_HEIGHT;
 }
 
 static void
@@ -433,14 +421,8 @@ static Resource
 Win32LoadResource(const char *name, const char *type)
 {
     HRSRC resInfo = FindResource(NULL, name, type);
-    ASSERT(resInfo != NULL && "Failed to find resource");
-
     HGLOBAL resData = LoadResource(NULL, resInfo);
-    ASSERT(resData != NULL && "Failed to load resource");
-
     void *resPtr = LockResource(resData);
-    ASSERT(resPtr != NULL && "Failed to lock resource");
-
     Resource resource;
     resource.data = resPtr;
     resource.length = SizeofResource(NULL, resInfo);
