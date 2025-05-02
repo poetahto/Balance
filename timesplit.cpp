@@ -61,6 +61,7 @@ static float Lerp(float a, float b, float t);
 static float Abs(float value);
 static int GetDigits(int value, char *buffer);
 static float RandomRange(float min, float max);
+static bool DoesRectContain(struct Rect rect, float x, float y);
 
 static struct AppState *sState;
 static struct Particle sParticles[20];
@@ -77,9 +78,9 @@ void Start(struct PlatformState platform, struct AppState *state)
         sParticles[i].x = RandomRange(0, (float)platform.renderWidth);
         sParticles[i].y = RandomRange(0, (float)platform.renderHeight);
 
-        // NOTE(poe): size, speed, and tint are related and proportional:
+        // Size, speed, and tint are related and proportional:
         // this is to give an illusion of depth. Should become exponentially
-        // slower, and linearly fade/shrink
+        // slower, and linearly fade/shrink.
         float z = RandomRange(1, 8);
         float t = z / 8;
         sParticles[i].size = z;
@@ -90,31 +91,43 @@ void Start(struct PlatformState platform, struct AppState *state)
 
 void Update(struct PlatformState platform)
 {
-    float elapsed = sState->elapsed;
-    enum TimerStatus timerStatus = sState->timerStatus;
-
-    switch (timerStatus)
+    // Update timer state
+    switch (sState->timerStatus)
     {
         case TIMER_STATUS_INCREASING: 
         {
-            elapsed += platform.deltaTime; 
+            sState->elapsed += platform.deltaTime; 
             break;
         }
         case TIMER_STATUS_DECREASING: 
         {
-            elapsed -= platform.deltaTime; 
+            sState->elapsed -= platform.deltaTime; 
 
-            if (elapsed <= 0)
+            if (sState->elapsed <= 0)
             {
-                timerStatus = TIMER_STATUS_INCREASING;
-                elapsed = 0;
+                sState->timerStatus = TIMER_STATUS_INCREASING;
+                sState->elapsed = 0;
             }
             break;
         }
     }
 
+    int minutes = 0;
+    int seconds = (int)sState->elapsed;
+
+    while (seconds >= 60)
+    {
+        seconds -= 60;
+        minutes++;
+    }
+
+    char digits[DIGIT_MAX_COUNT];
+    int digitCount = GetDigits(minutes, digits);
+
+    // Update particles
     for (int i = 0; i < ARR_LEN(sParticles); i++) 
     {
+        // Wrap particles if they disappear off the edge of the window.
         bool isHiddenAbove = sParticles[i].y > platform.renderHeight;
         bool isHiddenBelow = sParticles[i].y < -sParticles[i].size;
         bool isHidden = isHiddenAbove || isHiddenBelow;
@@ -133,7 +146,8 @@ void Update(struct PlatformState platform)
             sParticles[i].x = RandomRange(0, (float)platform.renderWidth);
         }
 
-        switch (timerStatus)
+        // Move the particles up or down depending on timer status
+        switch (sState->timerStatus)
         {
             case TIMER_STATUS_INCREASING:
             {
@@ -147,88 +161,71 @@ void Update(struct PlatformState platform)
             }
         }
 
+        // Render particles (a single white pixel is sampled from
+        // the atlas: see 'atlas.bmp' for reference)
         struct RenderPacket particle;
         particle.tint = sParticles[i].tint;
         particle.dest.width = sParticles[i].size;
         particle.dest.height = sParticles[i].size;
         particle.dest.x = sParticles[i].x;
         particle.dest.y = sParticles[i].y;
-
-        // NOTE(poe): Sample a single white pixel for each particle.
-        // See the atlas.bmp for reference
         particle.src.width = 1.0f;
         particle.src.height = 1.0f;
         particle.src.x = 3.0f;
         particle.src.y = 3.0f;
-
         PlatformRenderSubmit(particle);
     }
 
-    int minutes = 0;
-    int seconds = (int)sState->elapsed;
+    // Compute timer display layout
+    float centerY = platform.renderHeight * 0.5f;
+    float centerX = platform.renderWidth * 0.5f;
+    float totalDisplayWidth = DIGIT_DISPLAY_WIDTH * digitCount;
 
-    while (seconds >= 60)
-    {
-        seconds -= 60;
-        minutes++;
-    }
+    struct Rect displayRect;
+    displayRect.x = centerX - totalDisplayWidth * 0.5f;
+    displayRect.y = centerY - DIGIT_DISPLAY_HEIGHT * 0.5f;
+    displayRect.width = totalDisplayWidth;
+    displayRect.height = DIGIT_DISPLAY_HEIGHT;
 
-    int centerY = (int)(platform.renderHeight * 0.5f);
-    int centerX = (int)(platform.renderWidth * 0.5f);
+    float mouseX = (float)platform.mouseX;
+    float mouseY = (float)platform.mouseY;
+    bool isHovered = DoesRectContain(displayRect, mouseX, mouseY);
 
-    char digits[DIGIT_MAX_COUNT];
-    int digitCount = GetDigits(minutes, digits);
-    int totalDisplayWidth = (int)(DIGIT_DISPLAY_WIDTH * digitCount);
-    int digitStartX = centerX - (int)(totalDisplayWidth * 0.5f);
-    int digitStartY = centerY - (int)(DIGIT_DISPLAY_HEIGHT * 0.5f);
-
+    // Update timer direction if the timer is clicked
     bool isMouseJustPressed = platform.mouseHeld && !sWasMouseHeld;
     sWasMouseHeld = platform.mouseHeld;
 
-    bool isHoveredX = 
-        platform.mouseX > digitStartX && 
-        platform.mouseX < digitStartX + totalDisplayWidth;
-
-    bool isHoveredY = 
-        platform.mouseY > digitStartY &&
-        platform.mouseY < digitStartY + DIGIT_DISPLAY_HEIGHT;
-
-    bool isHovered = isHoveredX && isHoveredY;
-
     if (isHovered && isMouseJustPressed)
     {
-        bool isIncreasing = timerStatus == TIMER_STATUS_INCREASING;
-        bool isDecreasing = timerStatus == TIMER_STATUS_DECREASING;
+        bool isIncreasing = sState->timerStatus == TIMER_STATUS_INCREASING;
+        bool isDecreasing = sState->timerStatus == TIMER_STATUS_DECREASING;
 
         if (isIncreasing || isDecreasing)
         {
-            timerStatus = TIMER_STATUS_PAUSED;
+            sState->timerStatus = TIMER_STATUS_PAUSED;
         }
         else
         {
-            timerStatus = TIMER_STATUS_DECREASING;
+            sState->timerStatus = TIMER_STATUS_DECREASING;
         }
     }
 
+    // Render the digits
     struct RenderPacket digit;
     digit.tint = isHovered ? TINT_HOVERED : TINT_DEFAULT;
     digit.dest.width = DIGIT_DISPLAY_WIDTH;
     digit.dest.height = DIGIT_DISPLAY_HEIGHT;
-    digit.dest.y = (float)digitStartY;
+    digit.dest.y = displayRect.y;
     digit.src.width = DIGIT_SOURCE_WIDTH;
     digit.src.height = DIGIT_SOURCE_HEIGHT;
     digit.src.y = 0;
 
     for (int i = 0; i < digitCount; i++)
     {
-        digit.dest.x = digitStartX + (i * DIGIT_DISPLAY_WIDTH);
+        digit.dest.x = displayRect.x + (i * DIGIT_DISPLAY_WIDTH);
         digit.src.x = DIGIT_SOURCE_WIDTH * digits[i];
         PlatformRenderSubmit(digit);
     }
-
-    // Write-back updated state
-    sState->elapsed = elapsed;
-    sState->timerStatus = timerStatus;
 }
 
 static float RandomRange(float min, float max)
@@ -291,4 +288,17 @@ static int GetDigits(int value, char *buffer)
     }
 
     return length;
+}
+
+static bool DoesRectContain(struct Rect rect, float x, float y)
+{
+    float startX = rect.x; 
+    float endX = startX + rect.width;
+    bool isHoveredX = x > startX && x < endX;
+
+    float startY = rect.y;
+    float endY = startY + rect.height;
+    bool isHoveredY = y > startY && y < endY;
+
+    return isHoveredX && isHoveredY;
 }

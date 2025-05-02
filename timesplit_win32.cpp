@@ -36,14 +36,10 @@ struct RenderQueue
     float tints[MAX_RECTS];
 };
 
-static LRESULT 
-WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
-
-static Resource
-Win32LoadResource(const char *name, const char *type);
-
-static void
-Win32EnsureWindowIsVisible(HWND hwnd);
+static LRESULT WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+static struct Resource Win32LoadResource(const char *name, const char *type);
+static void Win32EnsureWindowIsVisible(HWND hwnd);
+static POINT Win32GetWindowPosition(HWND window);
 
 static struct AppState sAppState;
 static struct RenderQueue sRenderQueue;
@@ -57,16 +53,14 @@ static int sAtlasHeight;
 
 extern "C"
 {
-    void
-    WinMainCRTStartup()
+    void WinMainCRTStartup()
     {
         WinMain(GetModuleHandle(NULL), NULL, 0, 0);
         ExitProcess(0);
     }
 }
 
-int
-WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
+int WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
 {
     sIsDragging = false;
     sRenderQueue.count = 0;
@@ -76,7 +70,7 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
     platform.renderWidth = WINDOW_WIDTH;
     platform.renderHeight = WINDOW_HEIGHT;
 
-    int windowPosX, windowPosY;
+    POINT windowPos;
 
     // Read persistent config from disk
     {
@@ -91,8 +85,7 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
 
         DWORD bytesRead;
         ReadFile(file, &sAppState, sizeof(sAppState), &bytesRead, NULL);
-        ReadFile(file, &windowPosX, sizeof(windowPosX), &bytesRead, NULL);
-        ReadFile(file, &windowPosY, sizeof(windowPosY), &bytesRead, NULL);
+        ReadFile(file, &windowPos, sizeof(windowPos), &bytesRead, NULL);
         CloseHandle(file);
     }
 
@@ -112,16 +105,16 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         styleEx |= WS_EX_TOOLWINDOW;    // No alt-tab window, hidden
 
         DWORD style = 0;
-        style |= WS_POPUP;
-        style |= WS_VISIBLE;
+        style |= WS_POPUP;      // No titlebar
+        style |= WS_VISIBLE;    // Show immediately
 
         hwnd = CreateWindowEx(
                 styleEx,                 // ex style
                 wndClass.lpszClassName,  // class
                 "Balance",               // title
                 style,                   // flags
-                windowPosX,              // x
-                windowPosY,              // y
+                windowPos.x,             // x
+                windowPos.y,             // y
                 WINDOW_WIDTH,            // width
                 WINDOW_HEIGHT,           // height
                 NULL,                    // parent
@@ -129,6 +122,7 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
                 GetModuleHandle(NULL),   // instance
                 NULL);                   // param
 
+        // Slightly transparent
         SetLayeredWindowAttributes(hwnd, 0, (int)(255 * 0.9f), LWA_ALPHA);
 
         // Since this window doesn't show up in the alt-tab or
@@ -233,7 +227,7 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         device->CreatePixelShader(psRes.data, psRes.length, NULL, &atlasPs);
         context->PSSetShader(atlasPs, NULL, 0);
 
-        // NOTE(poe): Vertex buffer is updated every frame with tinted,
+        // Vertex buffer is updated every frame with tinted,
         // UV-shifted rects in screen space.
         D3D11_BUFFER_DESC vbd = {};
         vbd.Usage = D3D11_USAGE_DYNAMIC;
@@ -260,8 +254,7 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         }
 
         ID3D11InputLayout *layout;
-        device->CreateInputLayout(elements, 3, vsRes.data, 
-                vsRes.length, &layout);
+        device->CreateInputLayout(elements, 3, vsRes.data, vsRes.length, &layout);
         context->IASetInputLayout(layout);
     }
 
@@ -295,23 +288,19 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         }
 
         // Calculate delta time
-        {
-            LARGE_INTEGER currentTick;
-            QueryPerformanceCounter(&currentTick);
-            LONGLONG elapsedTicks = currentTick.QuadPart - lastTick.QuadPart;
-            platform.deltaTime = (float)elapsedTicks / (float)tickFrequency.QuadPart;
-            lastTick = currentTick;
-        }
+        LARGE_INTEGER currentTick;
+        QueryPerformanceCounter(&currentTick);
+        LONGLONG elapsedTicks = currentTick.QuadPart - lastTick.QuadPart;
+        platform.deltaTime = (float)elapsedTicks / (float)tickFrequency.QuadPart;
+        lastTick = currentTick;
 
         // Update mouse state
-        {
-            POINT mousePosition;
-            GetCursorPos(&mousePosition);
-            ScreenToClient(hwnd, &mousePosition);
-            platform.mouseX = mousePosition.x;
-            platform.mouseY = mousePosition.y;
-            platform.mouseHeld = GetKeyState(VK_LBUTTON) < 0;
-        }
+        POINT mousePosition;
+        GetCursorPos(&mousePosition);
+        ScreenToClient(hwnd, &mousePosition);
+        platform.mouseX = mousePosition.x;
+        platform.mouseY = mousePosition.y;
+        platform.mouseHeld = GetKeyState(VK_LBUTTON) < 0;
 
         // Cross-platform update logic
         Update(platform);
@@ -351,10 +340,7 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
 
     // Save persistent config to disk, right before we quit.
     {
-        RECT windowRect;
-        GetWindowRect(hwnd, &windowRect);
-        windowPosX = windowRect.left;
-        windowPosY = windowRect.top;
+        POINT windowPos = Win32GetWindowPosition(hwnd);
 
         HANDLE file = CreateFile(
                 CONFIG_FILE_NAME, 
@@ -367,8 +353,7 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
 
         DWORD bytesRead;
         WriteFile(file, &sAppState, sizeof(sAppState), &bytesRead, NULL);
-        WriteFile(file, &windowPosX, sizeof(windowPosX), &bytesRead, NULL);
-        WriteFile(file, &windowPosY, sizeof(windowPosY), &bytesRead, NULL);
+        WriteFile(file, &windowPos, sizeof(windowPos), &bytesRead, NULL);
         CloseHandle(file);
     }
 }
@@ -404,7 +389,6 @@ WriteVertexRect(struct Rect rect, float buffer[6][2])
     buffer[5][1] = minY;
 }
 
-// TODO(poe): Can we possibly move this out of the platform layer?
 void
 PlatformRenderSubmit(RenderPacket packet)
 {
@@ -432,7 +416,7 @@ Win32LoadResource(const char *name, const char *type)
 }
 
 static LRESULT 
-WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) 
+WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
 {
     switch (message) 
     {
@@ -441,14 +425,14 @@ WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
             // This message arrives when a display is removed.
             // If the window is only visible on the removed display
             // we ensure it's moved to a better location.
-            Win32EnsureWindowIsVisible(window);
+            Win32EnsureWindowIsVisible(hwnd);
             break;
         }
         case WM_CONTEXTMENU:
         {
             TrackPopupMenu(sMenu, TPM_LEFTALIGN | TPM_LEFTBUTTON, 
                     GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), 
-                    0, window, NULL);
+                    0, hwnd, NULL);
             break;
         }
         case WM_COMMAND:
@@ -464,16 +448,12 @@ WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
         case WM_LBUTTONDOWN:
         {
             sIsDragging = true;
-            SetCapture(window);
-
-            RECT rect;
-            GetWindowRect(window, &rect);
-            sWindowOrigin.x = rect.left;
-            sWindowOrigin.y = rect.top;
-
+            sWindowOrigin = Win32GetWindowPosition(hwnd);
             sDragOrigin.x = GET_X_LPARAM(lParam);
             sDragOrigin.y = GET_Y_LPARAM(lParam);
-            ClientToScreen(window, &sDragOrigin);
+
+            ClientToScreen(hwnd, &sDragOrigin);
+            SetCapture(hwnd);
             break;
         }
         case WM_LBUTTONUP:
@@ -489,14 +469,14 @@ WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
                 POINT dragPos;
                 dragPos.x = (int)(short)LOWORD(lParam);
                 dragPos.y = (int)(short)HIWORD(lParam);
-                ClientToScreen(window, &dragPos);
+                ClientToScreen(hwnd, &dragPos);
 
                 int offsetX = dragPos.x - sDragOrigin.x;
                 int offsetY = dragPos.y - sDragOrigin.y;
                 int posX = sWindowOrigin.x + offsetX;
                 int posY = sWindowOrigin.y + offsetY;
 
-                MoveWindow(window, posX, posY, 
+                MoveWindow(hwnd, posX, posY, 
                         WINDOW_WIDTH, WINDOW_HEIGHT, FALSE);
             }
 
@@ -518,7 +498,7 @@ WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
         }
         default: 
         {
-            return DefWindowProc(window, message, wParam, lParam);
+            return DefWindowProc(hwnd, message, wParam, lParam);
         }
     }
 
@@ -544,11 +524,7 @@ MonitorEnumProc(HMONITOR monitor, HDC hdc, LPRECT rect, LPARAM userData)
 static void
 Win32EnsureWindowIsVisible(HWND hwnd)
 {
-    RECT windowRect;
-    GetWindowRect(hwnd, &windowRect);
-    sWindowOrigin.x = windowRect.left;
-    sWindowOrigin.y = windowRect.top;
-
+    sWindowOrigin = Win32GetWindowPosition(hwnd);
     sWindowVisible = false;
     EnumDisplayMonitors(NULL, NULL, MonitorEnumProc, 0);
 
@@ -556,4 +532,15 @@ Win32EnsureWindowIsVisible(HWND hwnd)
     {
         MoveWindow(hwnd, 0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, FALSE);
     }
+}
+
+static POINT Win32GetWindowPosition(HWND hwnd)
+{
+    RECT windowRect;
+    GetWindowRect(hwnd, &windowRect);
+ 
+    POINT windowPos;
+    windowPos.x = windowRect.left;
+    windowPos.y = windowRect.top;
+    return windowPos;
 }
