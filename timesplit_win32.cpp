@@ -146,6 +146,12 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
 
     // Setup Dx11 state
     {
+        UINT flags = 0;
+
+#ifndef NDEBUG
+        flags |= D3D11_CREATE_DEVICE_DEBUG;
+#endif
+
         ID3D11Device *device;
         DXGI_SWAP_CHAIN_DESC scd = {};
         scd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -159,7 +165,7 @@ WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdLine, int showCmd)
         D3D_FEATURE_LEVEL featureLevels[] = { D3D_FEATURE_LEVEL_11_0 };
         D3D11CreateDeviceAndSwapChain(
                 NULL, D3D_DRIVER_TYPE_HARDWARE, 
-                NULL, D3D11_CREATE_DEVICE_DEBUG,
+                NULL, flags,
                 featureLevels, ARR_LEN(featureLevels),
                 D3D11_SDK_VERSION, 
                 &scd, &swapChain, &device, NULL, &context);
