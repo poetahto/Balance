@@ -212,7 +212,7 @@ Update(struct PlatformState platform)
         bool isIncreasing = sState->timerStatus == TIMER_STATUS_INCREASING;
         bool isDecreasing = sState->timerStatus == TIMER_STATUS_DECREASING;
 
-        if (isIncreasing || isDecreasing)
+        if (isDecreasing)
         {
             sState->timerStatus = TIMER_STATUS_PAUSED;
         }
