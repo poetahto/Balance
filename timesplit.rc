@@ -1,12 +1,14 @@
+#include "timesplit_commands.hpp"
+
 MAINICON ICON "icon.ico"
 
 Options MENU
 {
     POPUP "Options"
     {
-        MENUITEM "Reset", 101
-        MENUITEM "Count Up", 102
-        MENUITEM "Quit", 103
+        MENUITEM "Reset", COMMAND_RESET
+        MENUITEM "Count Up", COMMAND_COUNT_UP
+        MENUITEM "Quit", COMMAND_QUIT
     }
 }
 
