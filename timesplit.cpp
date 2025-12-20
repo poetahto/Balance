@@ -1,6 +1,5 @@
+#include "timesplit.hpp"
 #include <stdint.h>
-
-#define ARR_LEN(arr) (sizeof(arr) / sizeof(arr[0]))
 
 #define DIGIT_MAX_COUNT 3
 #define DIGIT_SOURCE_HEIGHT 16.0f
@@ -12,25 +11,6 @@
 #define TINT_HOVERED 1.0f
 #define TINT_DEFAULT 0.5f
 
-enum TimerStatus
-{
-    TIMER_STATUS_PAUSED,
-    TIMER_STATUS_INCREASING,
-    TIMER_STATUS_DECREASING,
-};
-
-struct Rect
-{
-    float width, height, x, y;
-};
-
-struct RenderPacket
-{
-    float tint;
-    Rect src;
-    Rect dest;
-};
-
 struct Particle
 {
     float x, y;
@@ -38,24 +18,6 @@ struct Particle
     float speed;
     float tint;
 };
-
-struct PlatformState
-{
-    int mouseX;
-    int mouseY;
-    bool mouseHeld;
-    int renderWidth;
-    int renderHeight;
-    float deltaTime;
-};
-
-struct AppState
-{
-    enum TimerStatus timerStatus;
-    float elapsed;
-};
-
-extern void PlatformRenderSubmit(RenderPacket packet);
 
 static AppState *sState;
 static Particle sParticles[20];
@@ -240,7 +202,7 @@ void Update(PlatformState platform)
         particle.src.height = 1.0f;
         particle.src.x = 3.0f;
         particle.src.y = 3.0f;
-        PlatformRenderSubmit(particle);
+        R_Submit(particle);
     }
 
     // Compute timer display layout
@@ -291,6 +253,6 @@ void Update(PlatformState platform)
     {
         digit.dest.x = displayRect.x + (i * DIGIT_DISPLAY_WIDTH);
         digit.src.x = DIGIT_SOURCE_WIDTH * digits[i];
-        PlatformRenderSubmit(digit);
+        R_Submit(digit);
     }
 }
